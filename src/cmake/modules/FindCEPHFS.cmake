@@ -76,6 +76,7 @@ message(STATUS "CEPHFS_LIBRARY_DIR = ${CEPHFS_LIBRARY_DIR}")
 
 find_library(CEPHFS_LIBRARY cephfs PATHS ${CEPHFS_LIBRARY_DIR} NO_DEFAULT_PATH)
 check_library_exists(cephfs ceph_ll_lookup ${CEPHFS_LIBRARY_DIR} CEPH_FS)
+set(CEPHFS_VERSION "0.0.0")
 if (NOT CEPH_FS)
   unset(CEPHFS_LIBRARY_DIR CACHE)
   unset(CEPHFS_INCLUDE_DIR CACHE)
@@ -184,14 +185,56 @@ else (NOT CEPH_FS)
   else(NOT CEPH_FS_NONBLOCKING_IO)
     set(USE_FSAL_CEPH_FS_NONBLOCKING_IO ON)
   endif(NOT CEPH_FS_NONBLOCKING_IO)
-#  check_library_exists(cephfs ceph_ll_readv_writev_v2 ${CEPHFS_LIBRARY_DIR} CEPH_FS_ZEROCOPY_IO)
-#  if(NOT CEPH_FS_ZEROCOPY_IO)
-#    message("Cannot find ceph_ll_readv_writev_v2. Disabling zero copy.")
-    message("Disabling zero copy.")
+
+  # Zero-copy async API (ceph_buffer.h + ceph_ll_async_read/write) was added
+  # with LIBCEPHFS 11.2.0. Gate on that version rather than probing symbols.
+  set(CEPHFS_HEADER "${CEPHFS_INCLUDE_DIR}/cephfs/libcephfs.h")
+  if(EXISTS "${CEPHFS_HEADER}")
+    file(STRINGS "${CEPHFS_HEADER}" CEPHFS_VER_MAJOR_LINE REGEX
+      "^[ \t]*#[ \t]*define[ \t]+LIBCEPHFS_VER_MAJOR[ \t]+")
+    file(STRINGS "${CEPHFS_HEADER}" CEPHFS_VER_MINOR_LINE REGEX
+      "^[ \t]*#[ \t]*define[ \t]+LIBCEPHFS_VER_MINOR[ \t]+")
+    file(STRINGS "${CEPHFS_HEADER}" CEPHFS_VER_EXTRA_LINE REGEX
+      "^[ \t]*#[ \t]*define[ \t]+LIBCEPHFS_VER_EXTRA[ \t]+")
+    string(REGEX REPLACE
+      "^[ \t]*#[ \t]*define[ \t]+LIBCEPHFS_VER_MAJOR[ \t]+([0-9]+).*"
+      "\\1" CEPHFS_VER_MAJOR "${CEPHFS_VER_MAJOR_LINE}")
+    string(REGEX REPLACE
+      "^[ \t]*#[ \t]*define[ \t]+LIBCEPHFS_VER_MINOR[ \t]+([0-9]+).*"
+      "\\1" CEPHFS_VER_MINOR "${CEPHFS_VER_MINOR_LINE}")
+    string(REGEX REPLACE
+      "^[ \t]*#[ \t]*define[ \t]+LIBCEPHFS_VER_EXTRA[ \t]+([0-9]+).*"
+      "\\1" CEPHFS_VER_EXTRA "${CEPHFS_VER_EXTRA_LINE}")
+    if(CEPHFS_VER_MAJOR STREQUAL "" OR CEPHFS_VER_MINOR STREQUAL ""
+       OR CEPHFS_VER_EXTRA STREQUAL "")
+      set(CEPHFS_VERSION "0.0.0")
+    else()
+      set(CEPHFS_VERSION
+        "${CEPHFS_VER_MAJOR}.${CEPHFS_VER_MINOR}.${CEPHFS_VER_EXTRA}")
+    endif()
+  else()
+    set(CEPHFS_VERSION "0.0.0")
+  endif()
+  message(STATUS "LIBCEPHFS_VERSION = ${CEPHFS_VERSION}")
+
+  # Matches LIBCEPHFS_VERSION(maj, min, extra) from libcephfs.h
+  set(CEPHFS_ZEROCOPY_MIN_VERSION "11.2.0")
+  if(CEPHFS_VERSION VERSION_GREATER_EQUAL "${CEPHFS_ZEROCOPY_MIN_VERSION}"
+     AND USE_FSAL_CEPH_FS_NONBLOCKING_IO)
+    message(STATUS
+      "libcephfs ${CEPHFS_VERSION} >= ${CEPHFS_ZEROCOPY_MIN_VERSION}. Enabling FSAL_CEPH zero copy.")
+    set(USE_FSAL_CEPH_FS_ZEROCOPY_IO ON)
+  else()
+    if(NOT USE_FSAL_CEPH_FS_NONBLOCKING_IO)
+      message("Nonblocking I/O unavailable. Disabling zero copy.")
+    else()
+      message(
+        "libcephfs ${CEPHFS_VERSION} < ${CEPHFS_ZEROCOPY_MIN_VERSION}. Disabling zero copy.")
+    endif()
     set(USE_FSAL_CEPH_FS_ZEROCOPY_IO OFF)
-#  else(NOT CEPH_FS_ZEROCOPY_IO)
-#    set(USE_FSAL_CEPH_FS_ZEROCOPY_IO ON)
-#  endif(NOT CEPH_FS_ZEROCOPY_IO)
+  endif()
+
+  include(CheckIncludeFiles)
   check_include_files(linux/fscrypt.h HAVE_LINUX_FSCRYPT_H)
   check_library_exists(cephfs ceph_add_fscrypt_key ${CEPHFS_LIBRARY_DIR} CEPH_ADD_FSCRYPT_KEY)
   check_library_exists(cephfs ceph_ll_set_fscrypt_policy_v2 ${CEPHFS_LIBRARY_DIR} CEPH_LL_SET_FSCRYPT_POLICY_V2)
@@ -211,7 +254,8 @@ message(STATUS "Found cephfs libraries: ${CEPHFS_LIBRARIES}")
 # all listed variables are TRUE
 include(FindPackageHandleStandardArgs)
 FIND_PACKAGE_HANDLE_STANDARD_ARGS(CEPHFS
-  REQUIRED_VARS CEPHFS_INCLUDE_DIR CEPHFS_LIBRARY_DIR)
+  REQUIRED_VARS CEPHFS_INCLUDE_DIR CEPHFS_LIBRARY_DIR
+  VERSION_VAR CEPHFS_VERSION)
 # VERSION FPHSA options not handled by CMake version < 2.8.2)
 #                                  VERSION_VAR)
 mark_as_advanced(CEPHFS_INCLUDE_DIR)
@@ -221,3 +265,5 @@ mark_as_advanced(USE_FSAL_CEPH_SETLK)
 mark_as_advanced(USE_FSAL_CEPH_LL_LOOKUP_ROOT)
 mark_as_advanced(USE_FSAL_CEPH_STATX)
 mark_as_advanced(USE_FSAL_CEPH_FSCRYPT)
+mark_as_advanced(USE_FSAL_CEPH_FS_ZEROCOPY_IO)
+mark_as_advanced(CEPHFS_VERSION)
