@@ -1777,6 +1777,13 @@ bool rpc_init_or_update(void)
 		nfs_param.core_param.rpc.tcp_zerocopy_enabled;
 	svc_params.tcp_zerocopy_min_bytes =
 		nfs_param.core_param.rpc.tcp_zerocopy_min_bytes;
+	svc_params.tcp_zerocopy_max_pending =
+		nfs_param.core_param.rpc.tcp_zerocopy_max_pending;
+	LogEvent(COMPONENT_DISPATCH,
+		 "TCP TX zerocopy: enable=%s min_bytes=%u max_pending=%u",
+		 svc_params.tcp_zerocopy_enabled ? "true" : "false",
+		 svc_params.tcp_zerocopy_min_bytes,
+		 svc_params.tcp_zerocopy_max_pending);
 #endif
 
 	/* Only after TI-RPC allocators, log channel are setup */
