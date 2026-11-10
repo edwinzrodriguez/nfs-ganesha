@@ -254,6 +254,25 @@ typedef struct io_data io_data;
 
 bool xdr_io_data(XDR *xdrs, io_data *objp);
 
+/**
+ * Optional hook: FSAL registers so NFS core can enable upper-layer WRITE
+ * payload allocation on the decode XDR before COMPOUND/WRITE decode.
+ *
+ * Called:
+ * - at TCP accept with @p xdrs NULL (xprt-only: e.g. enable payload defer
+ *   before the first recv), and
+ * - once per request before SVCAUTH_CHECKSUM with a live decode XDR.
+ */
+typedef void (*nfs_write_payload_setup_t)(XDR *xdrs, SVCXPRT *xprt);
+extern nfs_write_payload_setup_t nfs_write_payload_setup;
+
+/**
+ * When true, Ceph zerocopy upper-layer WRITE is active: payload_alloc is
+ * process-global, so only FSAL_CEPH may own data exports. FSAL_PSEUDO (and
+ * always-loaded FSAL_MDCACHE) remain allowed for the pseudo-fs root.
+ */
+extern bool nfs_write_payload_ceph_exclusive;
+
 #ifdef __cplusplus
 }
 #endif

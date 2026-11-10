@@ -45,6 +45,9 @@
 #include <cephfs/libcephfs.h>
 #ifdef USE_FSAL_CEPH_FS_ZEROCOPY_IO
 #include <cephfs/ceph_buffer.h>
+#include <rpc/xdr_ioq.h>
+#include <rpc/svc.h>
+#include "gsh_rpc.h"
 #endif
 #include "fsal.h"
 #include "fsal_types.h"
@@ -1831,6 +1834,73 @@ static void ceph_zc_iov_release(void *release_data)
 	gsh_free(rel, MEM_COMP_FSAL);
 }
 
+void ceph_write_bl_release(void *cookie)
+{
+	if (cookie != NULL)
+		ceph_bufferlist_put(cookie);
+}
+
+static bool ceph_xdr_payload_alloc(void *ctx, u_int data_len,
+				   struct iovec **iov_out, int *iovcnt_out,
+				   void **cookie_out,
+				   void (**release_out)(void *cookie))
+{
+	ceph_bufferlist *bl;
+	struct iovec *iov;
+	int n;
+	size_t cap = 0;
+	int i;
+
+	(void)ctx;
+	if (data_len == 0 || iov_out == NULL || iovcnt_out == NULL ||
+	    cookie_out == NULL || release_out == NULL)
+		return false;
+
+	bl = ceph_bufferlist_alloc(data_len);
+	if (bl == NULL)
+		return false;
+
+	iov = gsh_calloc(IOV_MAX, sizeof(*iov), MEM_COMP_IO_BUFFER);
+	n = ceph_bufferlist_to_iovec(bl, iov, IOV_MAX);
+	if (n <= 0) {
+		ceph_bufferlist_put(bl);
+		gsh_free(iov, MEM_COMP_IO_BUFFER);
+		return false;
+	}
+
+	for (i = 0; i < n; i++)
+		cap += iov[i].iov_len;
+	if (cap < data_len) {
+		ceph_bufferlist_put(bl);
+		gsh_free(iov, MEM_COMP_IO_BUFFER);
+		return false;
+	}
+
+	*iov_out = iov;
+	*iovcnt_out = n;
+	*cookie_out = bl;
+	*release_out = ceph_write_bl_release;
+	return true;
+}
+
+void ceph_write_payload_setup(XDR *xdrs, SVCXPRT *xprt)
+{
+	if (!CephFSM.zerocopy ||
+	    !CephFSM.fsal.fs_info.allocate_own_write_buffer)
+		return;
+
+	/*
+	 * xdrs == NULL: accept-time xprt-only setup (enable defer before any
+	 * recv). Defer must not be turned on mid-request after EPOLLIN was
+	 * already rearmed — that races a concurrent recv into body_remain
+	 * and can hang the worker in blocking drain.
+	 */
+	if (xdrs != NULL)
+		xdr_ioq_set_payload_alloc(xdrs, ceph_xdr_payload_alloc, NULL);
+	if (xprt != NULL)
+		svc_vc_set_payload_defer(xprt, true, 0);
+}
+
 /**
  * @brief Complete a zero-copy read after Ceph callback or CLOSEFD resume
  *
@@ -1941,6 +2011,82 @@ static void ceph_zc_read_cb(int64_t result, ceph_bufferlist *data, void *priv)
 	}
 
 	ceph_zc_read_complete(cbi, status, result, false);
+}
+
+/**
+ * @brief Complete a zero-copy write after Ceph callback or CLOSEFD resume
+ */
+static void ceph_zc_write_complete(struct ceph_fsal_cb_info *cbi,
+				   fsal_status_t status, int64_t result,
+				   bool resume)
+{
+	struct fsal_io_arg *write_arg = cbi->arg;
+	fsal_status_t status2;
+	struct fsal_obj_handle *obj_hdl = cbi->obj_hdl;
+	struct ceph_handle *myself =
+		container_of(cbi->obj_hdl, struct ceph_handle, handle);
+	struct req_op_context ctx;
+
+	get_gsh_export_ref(cbi->exp);
+	init_op_context_simple(&ctx, cbi->exp, cbi->fsal_export);
+
+	if (resume) {
+		assert(write_arg->fsal_resume == FSAL_CLOSEFD);
+		write_arg->fsal_resume = FSAL_NORESUME;
+		goto do_resume;
+	}
+
+	if (cbi->my_fd->fsal_fd.close_on_complete) {
+		write_arg->fsal_resume = FSAL_CLOSEFD;
+		cbi->zc_status = status;
+		cbi->zc_result = result;
+		cbi->done_cb(obj_hdl, status, write_arg, cbi->caller_arg);
+		release_op_context();
+		return;
+	}
+
+do_resume:
+	status2 = fsal_complete_io(obj_hdl, &cbi->my_fd->fsal_fd);
+
+	LogFullDebug(COMPONENT_FSAL, "fsal_complete_io returned %s",
+		     fsal_err_txt(status2));
+
+	if (write_arg->state == NULL) {
+		update_share_counters_locked(obj_hdl, &myself->share,
+					     FSAL_O_WRITE, FSAL_O_CLOSED);
+	}
+
+	GSH_UNIQUE_AUTO_TRACEPOINT(fsal_ceph, ceph_write, TRACE_DEBUG,
+				   "Write. fileid: {}, result: {}",
+				   obj_hdl->fileid, result);
+
+	cbi->done_cb(obj_hdl, status, write_arg, cbi->caller_arg);
+
+	release_op_context();
+
+	gsh_free(cbi, MEM_COMP_FSAL);
+}
+
+static void ceph_zc_write_cb(int64_t result, ceph_bufferlist *data, void *priv)
+{
+	struct ceph_fsal_cb_info *cbi = priv;
+	struct fsal_io_arg *write_arg = cbi->arg;
+	fsal_status_t status = { 0, 0 };
+
+	/* data is always NULL: write consumes the bufferlist at submit. */
+	(void)data;
+
+	if (result < 0) {
+		status = ceph2fsal_error(result);
+		LogFullDebug(COMPONENT_FSAL, "ZC Write returned %s",
+			     msg_fsal_err(status.major));
+	} else {
+		write_arg->io_amount = result;
+		LogFullDebug(COMPONENT_FSAL, "ZC Write returned %" PRIu64,
+			     result);
+	}
+
+	ceph_zc_write_complete(cbi, status, result, false);
 }
 #endif /* USE_FSAL_CEPH_FS_ZEROCOPY_IO */
 
@@ -2449,6 +2595,16 @@ static void ceph_fsal_write2(struct fsal_obj_handle *obj_hdl, bool bypass,
 	int64_t result;
 
 	if (write_arg->fsal_resume) {
+#ifdef USE_FSAL_CEPH_FS_ZEROCOPY_IO
+		struct ceph_fsal_cb_info *resume_cbi = write_arg->cbi;
+
+		if (resume_cbi->zerocopy) {
+			ceph_zc_write_complete(resume_cbi,
+					       resume_cbi->zc_status,
+					       resume_cbi->zc_result, true);
+			return;
+		}
+#endif
 		ceph_write2_cb(write_arg->cbi);
 		return;
 	}
@@ -2485,10 +2641,70 @@ static void ceph_fsal_write2(struct fsal_obj_handle *obj_hdl, bool bypass,
 	my_fd = container_of(out_fd, struct ceph_fd, fsal_fd);
 
 #if USE_FSAL_CEPH_FS_NONBLOCKING_IO
-	/*
-	 * wrap_iov is obsolete. Zero-copy WRITE lands in a later change via
-	 * upper-layer ceph_bufferlist_alloc; use copy/async until then.
-	 */
+#ifdef USE_FSAL_CEPH_FS_ZEROCOPY_IO
+	if (CephFSM.zerocopy) {
+		ceph_bufferlist *bl = NULL;
+
+		/*
+		 * Zero-copy WRITE requires an upper-layer alloc cookie
+		 * (ceph_bufferlist_alloc during decode).
+		 */
+		if (write_arg->release_data != NULL &&
+		    write_arg->iov_release == ceph_write_bl_release) {
+			bl = write_arg->release_data;
+			write_arg->release_data = NULL;
+			write_arg->iov_release = NULL;
+			LogFullDebug(COMPONENT_FSAL,
+				     "ZC write upper-layer alloc %d iov(s) "
+				     "fileid=%" PRIu64,
+				     write_arg->iov_count, obj_hdl->fileid);
+		}
+		if (bl == NULL) {
+			LogWarn(COMPONENT_FSAL,
+				"ZC write requires upper-layer alloc cookie "
+				"fileid=%" PRIu64,
+				obj_hdl->fileid);
+			status = ceph2fsal_error(-EINVAL);
+			goto out;
+		}
+
+		cbi->arg = write_arg;
+		cbi->exp = op_ctx->ctx_export;
+		cbi->fsal_export = op_ctx->fsal_export;
+		cbi->my_fd = my_fd;
+		cbi->obj_hdl = obj_hdl;
+		cbi->done_cb = done_cb;
+		cbi->caller_arg = caller_arg;
+		cbi->async = true;
+		cbi->zerocopy = true;
+		cbi->zc_comp.cb = ceph_zc_write_cb;
+		cbi->zc_comp.priv = cbi;
+		write_arg->cbi = cbi;
+
+		LogFullDebug(COMPONENT_FSAL,
+			     "Calling ceph_ll_async_write for zero-copy write "
+			     "fileid=%" PRIu64 " offset=%" PRIu64 " fsync=%d",
+			     obj_hdl->fileid, offset, write_arg->fsal_stable);
+
+		/*
+		 * ceph_ll_async_write consumes bl on entry (even if submit
+		 * returns an error). Do not put after this call.
+		 */
+		result = ceph_ll_async_write(
+			export->cmount, my_fd->fd, offset, bl,
+			write_arg->fsal_stable ? CEPH_LL_WRITE_FSYNC : 0,
+			&cbi->zc_comp);
+
+		if (result < 0) {
+			status = ceph2fsal_error(result);
+			goto out;
+		}
+
+		/* Completion is always asynchronous via ceph_zc_write_cb. */
+		return;
+	}
+#endif /* USE_FSAL_CEPH_FS_ZEROCOPY_IO */
+
 	if (!CephFSM.async)
 		goto old_style;
 

@@ -104,8 +104,10 @@ struct ceph_fsal_module
 				    .xattr_support = true,
 #ifdef USE_FSAL_CEPH_FS_ZEROCOPY_IO
 				    .allocate_own_read_buffer = true,
+				    .allocate_own_write_buffer = true,
 #else
 				    .allocate_own_read_buffer = false,
+				    .allocate_own_write_buffer = false,
 #endif
 				    .expire_time_parent = -1,
 				    .readdir_mode = FSAL_RDDIR_CHUNK_NEVER,
@@ -267,12 +269,37 @@ static int ceph_conf_commit(void *node, void *link_mem, void *self_struct,
 {
 	struct ceph_fsal_module *CephFSM = self_struct;
 
-	if (CephFSM->client_oc && CephFSM->zerocopy) {
+	if (CephFSM->zerocopy) {
+#ifndef USE_FSAL_CEPH_FS_ZEROCOPY_IO
 		LogWarn(COMPONENT_FSAL,
-			"client_oc and zerocopy are incompatible");
+			"zerocopy requires libcephfs >= 11.2.0 with nonblocking I/O");
 		err_type->invalid = true;
 		return 1;
+#else
+		const char *bad = NULL;
+
+		/*
+		 * Enable the global WRITE payload_alloc hook. It cannot be
+		 * scoped per-export, so require Ceph-only data FSALs
+		 * (PSEUDO root is OK).
+		 */
+		if (!fsal_ceph_upper_write_compatible(&bad)) {
+			LogWarn(COMPONENT_FSAL,
+				"Ceph zerocopy upper-layer WRITE is incompatible with FSAL %s; only PSEUDO (and MDCACHE) may be loaded with Ceph",
+				bad != NULL ? bad : "(unknown)");
+			err_type->invalid = true;
+			return 1;
+		}
+		nfs_write_payload_setup = ceph_write_payload_setup;
+		nfs_write_payload_ceph_exclusive = true;
+#endif
+	} else {
+#ifdef USE_FSAL_CEPH_FS_ZEROCOPY_IO
+		nfs_write_payload_setup = NULL;
+		nfs_write_payload_ceph_exclusive = false;
+#endif
 	}
+
 	if (CephFSM->clnts_per_pool == 0) {
 		LogWarn(COMPONENT_FSAL,
 			"clients_per_pool must be >= 1, resetting to 1");
@@ -1589,6 +1616,11 @@ MODULE_INIT void init(void)
 
 	/* Initialize the fsal_obj_handle ops for FSAL CEPH */
 	handle_ops_init(&CephFSM.handle_ops);
+
+	/*
+	 * Upper-layer WRITE hook is installed from ceph_conf_commit when
+	 * zerocopy is configured (requires exclusive PSEUDO/MDCACHE/CEPH).
+	 */
 }
 
 /**
@@ -1602,6 +1634,11 @@ MODULE_INIT void init(void)
 MODULE_FINI void finish(void)
 {
 	LogDebug(COMPONENT_FSAL, "Ceph module finishing.");
+
+#ifdef USE_FSAL_CEPH_FS_ZEROCOPY_IO
+	nfs_write_payload_setup = NULL;
+	nfs_write_payload_ceph_exclusive = false;
+#endif
 
 	if (unregister_fsal(&CephFSM.fsal) != 0) {
 		LogCrit(COMPONENT_FSAL,

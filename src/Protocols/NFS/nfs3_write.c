@@ -145,7 +145,12 @@ static enum xprt_stat nfs3_write_resume(struct svc_req *req)
 	/* Complete the write */
 	rc = nfs3_complete_write(data);
 
-	/* Free the write_data. */
+	/* Free the write_data (release upper-layer alloc cookie if any). */
+	if (data->write_arg.iov_release != NULL) {
+		data->write_arg.iov_release(data->write_arg.release_data);
+		data->write_arg.iov_release = NULL;
+		data->write_arg.release_data = NULL;
+	}
 	gsh_free(data, MEM_COMP_PROTOCOL);
 	reqdata->proc_data = NULL;
 
@@ -358,6 +363,11 @@ int nfs3_write(nfs_arg_t *arg, struct svc_req *req, nfs_res_t *res)
 				 force_sync;
 	write_arg->iov_count = arg->arg_write3.data.iovcnt;
 	write_arg->iov = arg->arg_write3.data.iov;
+	/* Transfer upper-layer alloc cookie (fill_payload) if present. */
+	write_arg->iov_release = arg->arg_write3.data.release;
+	write_arg->release_data = arg->arg_write3.data.release_data;
+	arg->arg_write3.data.release = NULL;
+	arg->arg_write3.data.release_data = NULL;
 	write_arg->io_amount = 0;
 
 	write_data->res = res;
@@ -400,6 +410,11 @@ again:
 	rc = nfs3_complete_write(write_data);
 
 	/* Since we're actually done, we can free write_data. */
+	if (write_arg->iov_release != NULL) {
+		write_arg->iov_release(write_arg->release_data);
+		write_arg->iov_release = NULL;
+		write_arg->release_data = NULL;
+	}
 	gsh_free(write_data, MEM_COMP_PROTOCOL);
 	reqdata->proc_data = NULL;
 

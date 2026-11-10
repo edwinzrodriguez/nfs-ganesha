@@ -77,7 +77,13 @@ async(bool, default false)
     Enable ceph async operations (read and write).
 
 zerocopy(bool, default false)
-    Enable ceph zero copy I/O. Zero copy and client_oc are incompatible.
+    Enable ceph zero-copy I/O (ceph_ll_async_* / bufferlist ownership).
+    Requires a build against libcephfs >= 11.2.0. WRITE payloads are
+    allocated into Ceph-owned pages during decode (ceph_bufferlist_alloc).
+    When enabled, payload_alloc is process-global: only FSAL_CEPH data
+    exports are allowed. FSAL_PSEUDO (and always-loaded FSAL_MDCACHE)
+    remain permitted for the pseudo-fs root; loading any other FSAL
+    (VFS, GPFS, …) is rejected.
 
 use_old_uuid(bool, default false)
     Use old uuid logic for ceph client. Useful when upgrading from pre 7.0
