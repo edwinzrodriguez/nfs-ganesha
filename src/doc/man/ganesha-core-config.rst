@@ -440,6 +440,12 @@ Tcp_Zerocopy_Min_Bytes(uint32, range 4096 to 1048576*9, default 32768)
     at startup if it is not already page-aligned.
     This parameter may be updated dynamically with a SIGHUP.
 
+Tcp_Zerocopy_Max_Pending(uint32, range 0 to UINT32_MAX, default 0)
+    Cap on outstanding MSG_ZEROCOPY payload bytes per TCP transport
+    (Linux only). Sends that would exceed the cap fall back to classic
+    sendmsg. 0 selects the ntirpc default (64 MiB).
+    This parameter may be updated dynamically with a SIGHUP.
+
 
 Parameters for TCP:
 --------------------------------------------------------------------------------
