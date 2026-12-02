@@ -159,6 +159,13 @@ static enum nfs_req_result nfs4_op_ds_write_resume(struct nfs_argop4 *op,
 		&res_WRITE4->WRITE4res_u.resok4.committed);
 
 	if (data->op_data != NULL) {
+		struct nfs4_write_data *wd = data->op_data;
+
+		if (wd->write_arg.iov_release != NULL) {
+			wd->write_arg.iov_release(wd->write_arg.release_data);
+			wd->write_arg.iov_release = NULL;
+			wd->write_arg.release_data = NULL;
+		}
 		gsh_free(data->op_data, MEM_COMP_PROTOCOL);
 		data->op_data = NULL;
 	}
@@ -240,6 +247,12 @@ enum nfs_req_result nfs4_op_write_resume(struct nfs_argop4 *op,
 		 * so we might as well be prepared here. Our caller is already
 		 * prepared for such a scenario.
 		 */
+		if (write_data->write_arg.iov_release != NULL) {
+			write_data->write_arg.iov_release(
+				write_data->write_arg.release_data);
+			write_data->write_arg.iov_release = NULL;
+			write_data->write_arg.release_data = NULL;
+		}
 		gsh_free(data->op_data, MEM_COMP_PROTOCOL);
 		data->op_data = NULL;
 	}
@@ -292,6 +305,12 @@ static enum nfs_req_result op_dswrite(struct nfs_argop4 *op,
 
 	/* QoS not suspended */
 	write_data->qos_flag = 0;
+	if (write_data->write_arg.iov_release != NULL) {
+		write_data->write_arg.iov_release(
+			write_data->write_arg.release_data);
+		write_data->write_arg.iov_release = NULL;
+		write_data->write_arg.release_data = NULL;
+	}
 	gsh_free(write_data, MEM_COMP_PROTOCOL);
 	data->op_data = NULL;
 #endif
@@ -654,6 +673,14 @@ out:
 			 * might go async so we might as well be prepared here.
 			 * Our caller is already prepared for such a scenario.
 			 */
+			struct nfs4_write_data *wd = data->op_data;
+
+			if (wd->write_arg.iov_release != NULL) {
+				wd->write_arg.iov_release(
+					wd->write_arg.release_data);
+				wd->write_arg.iov_release = NULL;
+				wd->write_arg.release_data = NULL;
+			}
 			gsh_free(data->op_data, MEM_COMP_PROTOCOL);
 			data->op_data = NULL;
 		}

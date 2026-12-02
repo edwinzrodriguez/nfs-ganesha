@@ -266,6 +266,13 @@ bool xdr_io_data(XDR *xdrs, io_data *objp);
 typedef void (*nfs_write_payload_setup_t)(XDR *xdrs, SVCXPRT *xprt);
 extern nfs_write_payload_setup_t nfs_write_payload_setup;
 
+/**
+ * When true, Ceph zerocopy upper-layer WRITE is active: payload_alloc is
+ * process-global, so only FSAL_CEPH may own data exports. FSAL_PSEUDO (and
+ * always-loaded FSAL_MDCACHE) remain allowed for the pseudo-fs root.
+ */
+extern bool nfs_write_payload_ceph_exclusive;
+
 #ifdef __cplusplus
 }
 #endif
