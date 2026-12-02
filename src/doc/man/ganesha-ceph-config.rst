@@ -82,6 +82,10 @@ zerocopy(bool, default false)
     through ObjectCacher and this build has upper-layer WRITE alloc
     (ceph_bufferlist_alloc). With client_oc, WRITE must use upper-layer
     alloc; claim/wrap fallbacks are Filer-only and rejected.
+    When zerocopy enables upper-layer WRITE alloc, payload_alloc is
+    process-global: only FSAL_CEPH data exports are allowed. FSAL_PSEUDO
+    (and always-loaded FSAL_MDCACHE) remain permitted for the pseudo-fs
+    root; loading any other FSAL (VFS, GPFS, …) is rejected.
 
 use_old_uuid(bool, default false)
     Use old uuid logic for ceph client. Useful when upgrading from pre 7.0

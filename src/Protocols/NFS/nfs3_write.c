@@ -145,7 +145,12 @@ static enum xprt_stat nfs3_write_resume(struct svc_req *req)
 	/* Complete the write */
 	rc = nfs3_complete_write(data);
 
-	/* Free the write_data. */
+	/* Free the write_data (release upper-layer alloc cookie if any). */
+	if (data->write_arg.iov_release != NULL) {
+		data->write_arg.iov_release(data->write_arg.release_data);
+		data->write_arg.iov_release = NULL;
+		data->write_arg.release_data = NULL;
+	}
 	gsh_free(data, MEM_COMP_PROTOCOL);
 	reqdata->proc_data = NULL;
 
@@ -405,6 +410,11 @@ again:
 	rc = nfs3_complete_write(write_data);
 
 	/* Since we're actually done, we can free write_data. */
+	if (write_arg->iov_release != NULL) {
+		write_arg->iov_release(write_arg->release_data);
+		write_arg->iov_release = NULL;
+		write_arg->release_data = NULL;
+	}
 	gsh_free(write_data, MEM_COMP_PROTOCOL);
 	reqdata->proc_data = NULL;
 

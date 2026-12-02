@@ -206,6 +206,19 @@ int unregister_fsal(struct fsal_module *fsal_hdl);
  */
 struct fsal_module *lookup_fsal(const char *name);
 
+/**
+ * @brief Check FSALs compatible with Ceph upper-layer WRITE
+ *
+ * Upper-layer WRITE uses a process-global XDR payload_alloc, so only
+ * CEPH, PSEUDO, and MDCACHE may be loaded while that mode is active.
+ *
+ * @param[out] bad_name  If non-NULL and incompatible, set to offending name
+ *
+ * @retval true if only allowed modules are loaded
+ * @retval false if an incompatible FSAL is already loaded
+ */
+bool fsal_ceph_upper_write_compatible(const char **bad_name);
+
 int load_fsal(const char *name, struct fsal_module **fsal_hdl);
 
 int fsal_load_init(void *node, const char *name,
