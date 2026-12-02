@@ -20,7 +20,8 @@ All of the following must hold:
 | Build has `USE_FSAL_CEPH_FS_ALLOC_IO` | CMake finds `ceph_bufferlist_alloc` |
 | FSAL advertises `allocate_own_write_buffer` | FSAL_CEPH `fs_info` when ALLOC_IO is built |
 | CEPH config `zerocopy = true` | Runtime |
-| FSAL module registered `nfs_write_payload_setup` | `ceph_write_payload_setup` at module init |
+| FSAL config commits `nfs_write_payload_setup` | `ceph_conf_commit` when ZC + ALLOC_IO |
+| Only CEPH + PSEUDO (+ MDCACHE) loaded | Exclusive mode (`nfs_write_payload_ceph_exclusive`) |
 
 If alloc is unavailable or unset, WRITE decode uses the classic path
 (`XDR_FILLBUFS`), and FSAL_CEPH may use donate/claim or wrap instead
@@ -29,6 +30,11 @@ If alloc is unavailable or unset, WRITE decode uses the classic path
 With `client_oc` and `zerocopy` together, config refuses the combo unless
 this build has upper-layer alloc: ObjectCacher expects Allocated bufferlists
 on the typical WRITE path.
+
+**Multi-FSAL:** the XDR `payload_alloc` hook is process-global (export is
+unknown at decode). Enabling it therefore refuses any co-loaded data FSAL
+other than PSEUDO/MDCACHE/CEPH, both when Ceph config commits and when a
+later `fsal_load_init` tries to bring another FSAL in.
 
 ## End-to-end flow
 
@@ -138,6 +144,23 @@ release so XDR free will not put after submit, and calls
 | `fso_allocate_own_write_buffer` | FSAL capability bit |
 | `ceph_write_payload_setup` | FSAL_CEPH implementation of the hook |
 | `ceph_xdr_payload_alloc` | Allocates Ceph pages for fill |
+
+## Buffer ownership / leak notes
+
+Ceph-allocated pages appear on these paths:
+
+| Path | Alloc | Release |
+|------|-------|---------|
+| Upper-layer WRITE (`fill_payload`) | `ceph_bufferlist_alloc` | `ceph_write_bl_release` / FSAL takes cookie into `ceph_ll_async_write` |
+| ZC READ reply | `ceph_ll_async_read` gifts `bl` | `ceph_zc_iov_release` after MSG_ZEROCOPY / XDR destroy |
+| Donate/claim WRITE | no alloc; claim existing UVs | Ceph deleter / wrap lifetime |
+
+Other leak-prone spots (WRITE cookie transferred onto `write_arg`, then
+`write_data` freed without calling `iov_release`) are handled in
+`nfs3_write` / `nfs4_op_write` free paths. Args that still hold the cookie
+are released by `xdr_io_data` `XDR_FREE`. Early `write2` exits after the
+cookie is taken but before `ceph_ll_async_write` would leak the local `bl`;
+current code submits immediately after take so that does not happen.
 
 ## Relationship to other paths
 

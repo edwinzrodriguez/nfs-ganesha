@@ -296,6 +296,32 @@ static int ceph_conf_commit(void *node, void *link_mem, void *self_struct,
 		}
 #endif
 	}
+
+#ifdef USE_FSAL_CEPH_FS_ALLOC_IO
+	/*
+	 * Enable the global WRITE payload_alloc hook only when zerocopy is
+	 * configured. That hook cannot be scoped per-export, so also require
+	 * Ceph-only data FSALs (PSEUDO root is OK).
+	 */
+	if (CephFSM->zerocopy &&
+	    CephFSM->fsal.fs_info.allocate_own_write_buffer) {
+		const char *bad = NULL;
+
+		if (!fsal_ceph_upper_write_compatible(&bad)) {
+			LogWarn(COMPONENT_FSAL,
+				"Ceph zerocopy upper-layer WRITE is incompatible with FSAL %s; only PSEUDO (and MDCACHE) may be loaded with Ceph",
+				bad != NULL ? bad : "(unknown)");
+			err_type->invalid = true;
+			return 1;
+		}
+		nfs_write_payload_setup = ceph_write_payload_setup;
+		nfs_write_payload_ceph_exclusive = true;
+	} else {
+		nfs_write_payload_setup = NULL;
+		nfs_write_payload_ceph_exclusive = false;
+	}
+#endif
+
 	if (CephFSM->clnts_per_pool == 0) {
 		LogWarn(COMPONENT_FSAL,
 			"clients_per_pool must be >= 1, resetting to 1");
@@ -1613,10 +1639,10 @@ MODULE_INIT void init(void)
 	/* Initialize the fsal_obj_handle ops for FSAL CEPH */
 	handle_ops_init(&CephFSM.handle_ops);
 
-#ifdef USE_FSAL_CEPH_FS_ALLOC_IO
-	/* Enable upper-layer WRITE alloc on decode when ZC+ALLOC_IO built. */
-	nfs_write_payload_setup = ceph_write_payload_setup;
-#endif
+	/*
+	 * Upper-layer WRITE hook is installed from ceph_conf_commit when
+	 * zerocopy is configured (requires exclusive PSEUDO/MDCACHE/CEPH).
+	 */
 }
 
 /**
@@ -1633,6 +1659,7 @@ MODULE_FINI void finish(void)
 
 #ifdef USE_FSAL_CEPH_FS_ALLOC_IO
 	nfs_write_payload_setup = NULL;
+	nfs_write_payload_ceph_exclusive = false;
 #endif
 
 	if (unregister_fsal(&CephFSM.fsal) != 0) {

@@ -231,7 +231,9 @@
   nfs_start;
   nfs_start_grace;
   nfs_wait_for_grace_enforcement;
+  nfs_write_payload_ceph_exclusive;
   nfs_write_payload_setup;
+  fsal_ceph_upper_write_compatible;
   nfsop4_to_str;
   nfsproc3_to_str;
   nfsstat3_to_str;

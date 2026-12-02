@@ -57,6 +57,34 @@
 #include "fsal_private.h"
 #include "FSAL/fsal_localfs.h"
 #include "FSAL/fsal_commonlib.h"
+#include "gsh_rpc.h"
+
+/** FSALs permitted alongside Ceph upper-layer WRITE (global payload_alloc). */
+static bool fsal_ceph_upper_write_allowed(const char *name)
+{
+	return strcasecmp(name, "CEPH") == 0 ||
+	       strcasecmp(name, "PSEUDO") == 0 ||
+	       strcasecmp(name, "MDCACHE") == 0;
+}
+
+bool fsal_ceph_upper_write_compatible(const char **bad_name)
+{
+	struct glist_head *entry;
+	struct fsal_module *fsal;
+
+	PTHREAD_MUTEX_lock(&fsal_lock);
+	glist_for_each(entry, &fsal_list) {
+		fsal = glist_entry(entry, struct fsal_module, fsals);
+		if (!fsal_ceph_upper_write_allowed(fsal->name)) {
+			if (bad_name != NULL)
+				*bad_name = fsal->name;
+			PTHREAD_MUTEX_unlock(&fsal_lock);
+			return false;
+		}
+	}
+	PTHREAD_MUTEX_unlock(&fsal_lock);
+	return true;
+}
 /**
  * @brief List of loaded fsal modules
  *
@@ -604,8 +632,7 @@ void *fsal_init(void *link_mem, void *self_struct, mem_components_t comp)
 	if (link_mem == NULL) {
 		return self_struct; /* NOP */
 	} else if (self_struct == NULL) {
-		void *args =
-			gsh_calloc(1, sizeof(struct fsal_args), comp);
+		void *args = gsh_calloc(1, sizeof(struct fsal_args), comp);
 
 		LogFullDebug(COMPONENT_CONFIG, "Allocating args %p/%p",
 			     link_mem, args);
@@ -643,6 +670,21 @@ int fsal_load_init(void *node, const char *name, struct fsal_module **fsal_hdl,
 	if (name == NULL || strlen(name) == 0) {
 		config_proc_error(node, err_type, "Name of FSAL is missing");
 		err_type->missing = true;
+		return 1;
+	}
+
+	/*
+	 * Ceph upper-layer WRITE installs a process-global XDR payload_alloc.
+	 * Only CEPH data exports plus PSEUDO (+ always-loaded MDCACHE) are
+	 * compatible while that mode is active.
+	 */
+	if (nfs_write_payload_ceph_exclusive &&
+	    !fsal_ceph_upper_write_allowed(name)) {
+		config_proc_error(
+			node, err_type,
+			"FSAL %s is incompatible with Ceph zerocopy upper-layer WRITE; only PSEUDO (and MDCACHE) may be loaded with Ceph",
+			name);
+		err_type->invalid = true;
 		return 1;
 	}
 

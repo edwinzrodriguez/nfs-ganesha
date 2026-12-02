@@ -59,6 +59,7 @@
 #include <rpc/xdr_ioq.h>
 
 nfs_write_payload_setup_t nfs_write_payload_setup;
+bool nfs_write_payload_ceph_exclusive;
 
 /* XXX doesn't ntirpc have an equivalent for all of the following?
  */
