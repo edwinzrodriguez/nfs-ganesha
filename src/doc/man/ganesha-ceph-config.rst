@@ -65,7 +65,9 @@ umask(mode, range 0 to 07777, default 0)
 
 client_oc(bool, default false)
     Enable or disable client_oc (object cache). This defaults to false because
-    Ganesha runs better with it disabled.
+    Ganesha runs better with it disabled. May be combined with zerocopy only
+    when libcephfs exports ceph_bufferlist_zerocopy_supports_oc and
+    upper-layer WRITE alloc is available.
 
 client_oc_size(uint64, range 0 to UINT64_MAX, default 209715200)
     Sets the size of object cache to the provided size. Default is 200Mi.
@@ -78,10 +80,11 @@ async(bool, default false)
 
 zerocopy(bool, default false)
     Enable ceph zero-copy I/O (ceph_ll_async_* / bufferlist ownership).
-    May be combined with client_oc when libcephfs routes ZeroCopyClient
-    through ObjectCacher and this build has upper-layer WRITE alloc
-    (ceph_bufferlist_alloc). With client_oc, WRITE must use upper-layer
-    alloc; claim/wrap fallbacks are Filer-only and rejected.
+    May be combined with client_oc when libcephfs exports
+    ceph_bufferlist_zerocopy_supports_oc (ObjectCacher routing) and this
+    build has upper-layer WRITE alloc (ceph_bufferlist_alloc). With
+    client_oc, WRITE must use upper-layer alloc; claim/wrap fallbacks are
+    Filer-only and rejected.
     When zerocopy enables upper-layer WRITE alloc, payload_alloc is
     process-global: only FSAL_CEPH data exports are allowed. FSAL_PSEUDO
     (and always-loaded FSAL_MDCACHE) remain permitted for the pseudo-fs

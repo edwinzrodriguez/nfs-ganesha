@@ -194,6 +194,36 @@ else (NOT CEPH_FS)
   check_library_exists(cephfs ceph_bufferlist_to_iovec ${CEPHFS_LIBRARY_DIR} CEPH_FS_BUFFERLIST_TO_IOVEC)
   check_library_exists(cephfs ceph_bufferlist_claim_iov ${CEPHFS_LIBRARY_DIR} CEPH_FS_BUFFERLIST_CLAIM_IOV)
   check_library_exists(cephfs ceph_bufferlist_alloc ${CEPHFS_LIBRARY_DIR} CEPH_FS_BUFFERLIST_ALLOC)
+  #
+  # ObjectCacher + ZC: must *run* the probe. Older/refuse libs may export
+  # ceph_bufferlist_zerocopy_supports_oc() and return 0. Always re-run so
+  # switching CEPHFS_LIBRARY_DIR between builds does not stick a stale result.
+  #
+  unset(CEPH_FS_ZC_SUPPORTS_OC CACHE)
+  unset(_CEPH_ZC_OC_RUN CACHE)
+  unset(_CEPH_ZC_OC_COMPILE CACHE)
+  try_run(
+    _CEPH_ZC_OC_RUN
+    _CEPH_ZC_OC_COMPILE
+    ${CMAKE_BINARY_DIR}/CMakeFiles/CheckCephBufferlistZcOc
+    ${CMAKE_CURRENT_LIST_DIR}/CheckCephBufferlistZcOc.c
+    CMAKE_FLAGS
+      "-DINCLUDE_DIRECTORIES=${CEPHFS_INCLUDE_DIR}"
+      "-DLINK_DIRECTORIES=${CEPHFS_LIBRARY_DIR}"
+      "-DCMAKE_EXE_LINKER_FLAGS=-Wl,-rpath,${CEPHFS_LIBRARY_DIR} -Wl,-rpath,${CEPHFS_LIBRARY_DIR}/ceph"
+    LINK_LIBRARIES ${CEPHFS_LIBRARY}
+    COMPILE_OUTPUT_VARIABLE _CEPH_ZC_OC_COMPILE_OUT
+    RUN_OUTPUT_VARIABLE _CEPH_ZC_OC_RUN_OUT)
+  if(_CEPH_ZC_OC_COMPILE AND _CEPH_ZC_OC_RUN EQUAL 0)
+    set(CEPH_FS_ZC_SUPPORTS_OC 1 CACHE INTERNAL "ceph_bufferlist_zerocopy_supports_oc() non-zero")
+  else()
+    set(CEPH_FS_ZC_SUPPORTS_OC "" CACHE INTERNAL "ceph_bufferlist_zerocopy_supports_oc() missing or zero")
+    if(NOT _CEPH_ZC_OC_COMPILE)
+      message(STATUS "ceph_bufferlist_zerocopy_supports_oc compile failed (symbol absent?).")
+    else()
+      message(STATUS "ceph_bufferlist_zerocopy_supports_oc() returned 0 (no ObjectCacher ZC).")
+    endif()
+  endif()
   if(CEPH_FS_BUFFER_H AND CEPH_FS_ASYNC_READ AND CEPH_FS_ASYNC_WRITE
      AND CEPH_FS_BUFFERLIST_TO_IOVEC AND USE_FSAL_CEPH_FS_NONBLOCKING_IO)
     message(STATUS "Found ceph zero-copy async API (ceph_buffer.h). Enabling FSAL_CEPH zero copy.")
@@ -212,6 +242,13 @@ else (NOT CEPH_FS)
       message(STATUS "ceph_bufferlist_alloc not found. WRITE upper-layer alloc disabled.")
       set(USE_FSAL_CEPH_FS_ALLOC_IO OFF)
     endif()
+    if(CEPH_FS_ZC_SUPPORTS_OC)
+      message(STATUS "ceph_bufferlist_zerocopy_supports_oc() is non-zero. Enabling client_oc + zerocopy.")
+      set(USE_FSAL_CEPH_FS_ZC_OC ON)
+    else()
+      message(STATUS "ceph_bufferlist_zerocopy_supports_oc unavailable or zero. client_oc + zerocopy disabled.")
+      set(USE_FSAL_CEPH_FS_ZC_OC OFF)
+    endif()
   else()
     if(NOT USE_FSAL_CEPH_FS_NONBLOCKING_IO)
       message("Nonblocking I/O unavailable. Disabling zero copy.")
@@ -227,6 +264,7 @@ else (NOT CEPH_FS)
     set(USE_FSAL_CEPH_FS_ZEROCOPY_IO OFF)
     set(USE_FSAL_CEPH_FS_CLAIM_IO OFF)
     set(USE_FSAL_CEPH_FS_ALLOC_IO OFF)
+    set(USE_FSAL_CEPH_FS_ZC_OC OFF)
   endif()
   check_include_files(linux/fscrypt.h HAVE_LINUX_FSCRYPT_H)
   check_library_exists(cephfs ceph_add_fscrypt_key ${CEPHFS_LIBRARY_DIR} CEPH_ADD_FSCRYPT_KEY)
@@ -260,3 +298,4 @@ mark_as_advanced(USE_FSAL_CEPH_FSCRYPT)
 mark_as_advanced(USE_FSAL_CEPH_FS_ZEROCOPY_IO)
 mark_as_advanced(USE_FSAL_CEPH_FS_CLAIM_IO)
 mark_as_advanced(USE_FSAL_CEPH_FS_ALLOC_IO)
+mark_as_advanced(USE_FSAL_CEPH_FS_ZC_OC)
