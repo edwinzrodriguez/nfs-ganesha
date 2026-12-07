@@ -27,6 +27,10 @@ Without `zerocopy`, WRITE decode uses the classic path (`XDR_FILLBUFS`).
 With `zerocopy`, payloads are allocated into Ceph-owned bufferlists before
 `ceph_ll_async_write`.
 
+With `client_oc` and `zerocopy` together, config refuses the combo unless
+libcephfs is >= 11.3.0 (`USE_FSAL_CEPH_FS_ZC_OC`, ObjectCacher
+ZeroCopyClient routing).
+
 **Multi-FSAL:** the XDR `payload_alloc` hook is process-global (export is
 unknown at decode). Enabling it therefore refuses any co-loaded data FSAL
 other than PSEUDO/MDCACHE/CEPH, both when Ceph config commits and when a

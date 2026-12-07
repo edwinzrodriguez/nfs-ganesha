@@ -276,22 +276,37 @@ static int ceph_conf_commit(void *node, void *link_mem, void *self_struct,
 		err_type->invalid = true;
 		return 1;
 #else
-		const char *bad = NULL;
-
 		/*
-		 * Enable the global WRITE payload_alloc hook. It cannot be
-		 * scoped per-export, so require Ceph-only data FSALs
-		 * (PSEUDO root is OK).
+		 * ZeroCopyClient may dirty ObjectCacher when client_oc is on
+		 * starting with LIBCEPHFS 11.3.0 (USE_FSAL_CEPH_FS_ZC_OC).
 		 */
-		if (!fsal_ceph_upper_write_compatible(&bad)) {
+#ifndef USE_FSAL_CEPH_FS_ZC_OC
+		if (CephFSM->client_oc) {
 			LogWarn(COMPONENT_FSAL,
-				"Ceph zerocopy upper-layer WRITE is incompatible with FSAL %s; only PSEUDO (and MDCACHE) may be loaded with Ceph",
-				bad != NULL ? bad : "(unknown)");
+				"client_oc and zerocopy require libcephfs >= 11.3.0 "
+				"(ObjectCacher ZeroCopyClient routing)");
 			err_type->invalid = true;
 			return 1;
 		}
-		nfs_write_payload_setup = ceph_write_payload_setup;
-		nfs_write_payload_ceph_exclusive = true;
+#endif
+		{
+			const char *bad = NULL;
+
+			/*
+			 * Enable the global WRITE payload_alloc hook. It
+			 * cannot be scoped per-export, so require Ceph-only
+			 * data FSALs (PSEUDO root is OK).
+			 */
+			if (!fsal_ceph_upper_write_compatible(&bad)) {
+				LogWarn(COMPONENT_FSAL,
+					"Ceph zerocopy upper-layer WRITE is incompatible with FSAL %s; only PSEUDO (and MDCACHE) may be loaded with Ceph",
+					bad != NULL ? bad : "(unknown)");
+				err_type->invalid = true;
+				return 1;
+			}
+			nfs_write_payload_setup = ceph_write_payload_setup;
+			nfs_write_payload_ceph_exclusive = true;
+		}
 #endif
 	} else {
 #ifdef USE_FSAL_CEPH_FS_ZEROCOPY_IO
