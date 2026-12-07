@@ -48,6 +48,9 @@
 #include "abstract_mem.h"
 #include "nfs_exports.h"
 #include "export_mgr.h"
+#ifdef USE_FSAL_CEPH_FS_ZC_OC
+#include <cephfs/ceph_buffer.h>
+#endif
 #include "statx_compat.h"
 #include "nfs_core.h"
 #include "sal_functions.h"
@@ -274,11 +277,11 @@ static int ceph_conf_commit(void *node, void *link_mem, void *self_struct,
 
 	if (CephFSM->client_oc && CephFSM->zerocopy) {
 		/*
-		 * ZeroCopyClient routes through ObjectCacher when
-		 * client_oc is on.
-		 * Unencrypted OC dirty requires Allocated (upper-layer)
-		 * bufferlists — claim/wrap stay Filer-only. Refuse the combo
-		 * when this build lacks ceph_bufferlist_alloc / WRITE alloc.
+		 * ZeroCopyClient may dirty ObjectCacher when client_oc is on
+		 * only on libs that export
+		 * ceph_bufferlist_zerocopy_supports_oc. Unencrypted OC dirty
+		 * still needs Allocated (upper-layer) bufferlists —
+		 * claim/wrap stay Filer-only.
 		 */
 #ifndef USE_FSAL_CEPH_FS_ALLOC_IO
 		LogWarn(COMPONENT_FSAL,
@@ -286,11 +289,25 @@ static int ceph_conf_commit(void *node, void *link_mem, void *self_struct,
 			"WRITE alloc (ceph_bufferlist_alloc)");
 		err_type->invalid = true;
 		return 1;
+#elif !defined(USE_FSAL_CEPH_FS_ZC_OC)
+		LogWarn(COMPONENT_FSAL,
+			"client_oc and zerocopy require libcephfs that routes "
+			"ZeroCopyClient through ObjectCacher "
+			"(ceph_bufferlist_zerocopy_supports_oc)");
+		err_type->invalid = true;
+		return 1;
 #else
 		if (!CephFSM->fsal.fs_info.allocate_own_write_buffer) {
 			LogWarn(COMPONENT_FSAL,
 				"client_oc and zerocopy require "
 				"allocate_own_write_buffer");
+			err_type->invalid = true;
+			return 1;
+		}
+		if (!ceph_bufferlist_zerocopy_supports_oc()) {
+			LogWarn(COMPONENT_FSAL,
+				"client_oc and zerocopy require "
+				"ceph_bufferlist_zerocopy_supports_oc() != 0");
 			err_type->invalid = true;
 			return 1;
 		}

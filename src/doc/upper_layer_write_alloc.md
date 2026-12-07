@@ -28,8 +28,11 @@ If alloc is unavailable or unset, WRITE decode uses the classic path
 (see [`fsal_ceph_write_donate.md`](fsal_ceph_write_donate.md)).
 
 With `client_oc` and `zerocopy` together, config refuses the combo unless
-this build has upper-layer alloc: ObjectCacher expects Allocated bufferlists
-on the typical WRITE path.
+this build has upper-layer alloc **and** libcephfs
+`ceph_bufferlist_zerocopy_supports_oc()` returns non-zero at configure
+time (`USE_FSAL_CEPH_FS_ZC_OC`). Libraries that still refuse ZC under
+`client_oc` may export the probe and return 0 (or omit it). ObjectCacher
+expects Allocated bufferlists on the typical WRITE path.
 
 **Multi-FSAL:** the XDR `payload_alloc` hook is process-global (export is
 unknown at decode). Enabling it therefore refuses any co-loaded data FSAL
