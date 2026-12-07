@@ -274,16 +274,21 @@ static int ceph_conf_commit(void *node, void *link_mem, void *self_struct,
 
 	if (CephFSM->client_oc && CephFSM->zerocopy) {
 		/*
-		 * ZeroCopyClient routes through ObjectCacher when
-		 * client_oc is on.
-		 * Unencrypted OC dirty requires Allocated (upper-layer)
-		 * bufferlists — claim/wrap stay Filer-only. Refuse the combo
-		 * when this build lacks ceph_bufferlist_alloc / WRITE alloc.
+		 * ZeroCopyClient may dirty ObjectCacher when client_oc is on
+		 * starting with LIBCEPHFS 11.3.0 (USE_FSAL_CEPH_FS_ZC_OC).
+		 * Unencrypted OC dirty still needs Allocated (upper-layer)
+		 * bufferlists — claim/wrap stay Filer-only.
 		 */
 #ifndef USE_FSAL_CEPH_FS_ALLOC_IO
 		LogWarn(COMPONENT_FSAL,
 			"client_oc and zerocopy require libcephfs upper-layer "
 			"WRITE alloc (ceph_bufferlist_alloc)");
+		err_type->invalid = true;
+		return 1;
+#elif !defined(USE_FSAL_CEPH_FS_ZC_OC)
+		LogWarn(COMPONENT_FSAL,
+			"client_oc and zerocopy require libcephfs >= 11.3.0 "
+			"(ObjectCacher ZeroCopyClient routing)");
 		err_type->invalid = true;
 		return 1;
 #else
