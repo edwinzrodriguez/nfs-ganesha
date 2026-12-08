@@ -51,6 +51,10 @@
 #include "avltree.h"
 #include "posix_acls.h"
 
+/* multiple mounts per export related */
+#define FNV_PRIME32 16777619
+#define FNV_OFFSET32 2166136261U
+
 /* Max length of a user_id string that we pass to ceph_mount */
 #define MAXUIDLEN (64)
 
@@ -100,6 +104,8 @@ struct ceph_fsal_module {
 	bool client_oc;
 	uint64_t client_oc_size;
 	uint64_t client_oc_max_dirty;
+	/* multiple mnts perexp related */
+	bool multi_mnts_perexp;
 	/* ceph client pool related */
 	uint16_t clnts_per_pool;
 	struct glist_head cp_users_list;
@@ -223,6 +229,7 @@ struct ceph_handle {
 	uint64_t rw_max_len;
 #endif /* CEPH_PNFS */
 	bool is_encrypted;
+	uint32_t ceph_clnt_num;
 };
 
 #ifdef CEPH_PNFS
@@ -343,5 +350,18 @@ void ceph_deleg_cb(Fh *fh, void *vhdl);
 bool ceph_client_pool_lookup(const char *fs_name, uint16_t idx, char **user_id,
 			     char **key);
 void ceph_free_users_list(void);
+
+/* multiple mount handles per export related */
+struct ceph_mount *ceph_fsal_cmount_create(struct ceph_export *export, char *user_id, char *key);
+struct ceph_mount *ceph_fsal_cmount_lookup(struct ceph_export *export, char *user_id, char *key);
+unsigned int fsal_hash_string_to_bucket(const char *str, int n);
+struct ceph_mount_info *ceph_fsal_get_cmount(struct ceph_export *export,
+                                                struct ceph_handle *myself);
+
+void register_callbacks(struct ceph_mount *cm);
+
+int reclaim_reset(struct ceph_mount *cm);
+
+int select_filesystem(struct ceph_mount *cm);
 
 #endif /* !FSAL_CEPH_INTERNAL_INTERNAL__ */
