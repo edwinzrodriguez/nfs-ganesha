@@ -142,23 +142,84 @@ static fsal_status_t ceph_fsal_lookup(struct fsal_obj_handle *dir_pub,
 		container_of(op_ctx->fsal_export, struct ceph_export, export);
 	struct ceph_handle *dir =
 		container_of(dir_pub, struct ceph_handle, handle);
+	struct ceph_handle *file;
 	struct ceph_handle *obj = NULL;
 	struct Inode *i = NULL;
+	struct Inode *ii = NULL;
+	struct ceph_mount_info *cmount;
+	 /* Ceph mount */
+        struct ceph_mount *cm;
+	/* place-holder for userid & key - ceph client pool */
+        char *user_id, *key;
+	uint32_t idx;
+	char hash_str[1024] = { 0 };
+	vinodeno_t vi;
+
+	user_id = key = NULL;
 
 	LogFullDebug(COMPONENT_FSAL, "Lookup %s", path);
 
 	GSH_UNIQUE_AUTO_TRACEPOINT(fsal_ceph, ceph_lookup, TRACE_DEBUG,
 				   "Lookup. path: {}", TP_STR(path));
 
-	rc = fsal_ceph_ll_lookup(export->cmount, dir->i, path, &i, &stx,
-				 !!attrs_out, &op_ctx->creds);
-	if (rc < 0)
+	/*
+	 * After lookup for child inode in parent cmount, child inode can't be
+	 * used in different cmount if parent and child doesn't belong to
+	 * same cmount. To address this open a copy of child inode in it's own
+	 * cmount and construct handle for child.
+	 */
+	cmount = ceph_fsal_get_cmount(export, dir);
+
+	rc = fsal_ceph_ll_lookup(cmount, dir->i, path, &i, &stx,
+				!!attrs_out, &op_ctx->creds);
+	if (rc < 0) {
 		return ceph2fsal_error(rc);
+	}
+
+	if (CephFSM.clnts_per_pool > 1 &&
+	    CephFSM.multi_mnts_perexp) {
+		sprintf(hash_str, "%u %s\n", (unsigned int)dir->ceph_clnt_num, path);
+		idx = fsal_hash_string_to_bucket(hash_str, CephFSM.clnts_per_pool);
+
+		LogFullDebug(COMPONENT_FSAL,
+				"parent cmoount = %u newobj cmount = %u",
+				dir->ceph_clnt_num, idx);
+
+		printf("parent cmoount = %u newobj cmount = %u",
+			dir->ceph_clnt_num, idx);
+		if (idx != dir->ceph_clnt_num) {
+			ceph_client_pool_lookup(export->fs_name, idx, &user_id, &key);
+			cm = ceph_fsal_cmount_lookup(export, user_id, key);
+			if (cm == NULL) {
+				cm = ceph_fsal_cmount_create(export, user_id, key);
+			}
+
+			vi.ino.val = stx.stx_ino;
+			vi.snapid.val = stx.stx_dev;
+
+			rc = ceph_ll_lookup_vino(cm->cmount, vi, &ii);
+			if (rc)
+				return ceph2fsal_error(rc);
+
+			LogFullDebug(COMPONENT_FSAL,
+				"Got new inode for obj = %s", path);
+
+			if (i != NULL)
+				ceph_ll_put(cmount, i);
+			i = ii;
+		}
+	}
 
 	construct_handle(&stx, i, export, &obj);
 
 	if (attrs_out != NULL)
 		ceph2fsal_attributes(&stx, attrs_out);
+
+	if (CephFSM.clnts_per_pool > 1 &&
+	    CephFSM.multi_mnts_perexp) {
+		file = container_of(&obj->handle, struct ceph_handle, handle);
+		file->ceph_clnt_num = idx;
+	}
 
 	*obj_pub = &obj->handle;
 
@@ -173,6 +234,8 @@ static int ceph_fsal_get_sec_label(struct ceph_handle *handle,
 				   struct fsal_attrlist *attrs)
 {
 	int rc = 0;
+	/* Ceph mount */
+	struct ceph_mount_info *cmount;
 	struct ceph_export *export =
 		container_of(op_ctx->fsal_export, struct ceph_export, export);
 
@@ -181,12 +244,15 @@ static int ceph_fsal_get_sec_label(struct ceph_handle *handle,
 		char label[NFS4_OPAQUE_LIMIT];
 		struct user_cred root_creds = {};
 
+		cmount = ceph_fsal_get_cmount(export, handle);
+
 		/*
 		 * It's possible that the user won't have permission to fetch
 		 * the xattrs, so use root creds to get them since it's
 		 * supposed to be part of the inode metadata.
 		 */
-		rc = fsal_ceph_ll_getxattr(export->cmount, handle->i,
+
+		rc = fsal_ceph_ll_getxattr(cmount, handle->i,
 					   export->sec_label_xattr, label,
 					   NFS4_OPAQUE_LIMIT, &root_creds);
 		if (rc < 0) {
@@ -252,23 +318,28 @@ static fsal_status_t ceph_fsal_readdir(struct fsal_obj_handle *dir_pub,
 	fsal_status_t fsal_status = { ERR_FSAL_NO_ERROR, 0 };
 	/* local rfiles in target dir */
 	uint64_t rfiles = 0;
+	/* Ceph mount */
+	struct ceph_mount_info *cmount;
 
-	rc = fsal_ceph_ll_opendir(export->cmount, dir->i, &dir_desc,
-				  &op_ctx->creds);
+	cmount = ceph_fsal_get_cmount(export, dir);
+
+	rc = fsal_ceph_ll_opendir(cmount, dir->i, &dir_desc,
+					  &op_ctx->creds);
+
 	if (rc < 0)
 		return ceph2fsal_error(rc);
 
 	if (whence != NULL)
 		start = *whence;
 
-	ceph_seekdir(export->cmount, dir_desc, start);
+	ceph_seekdir(cmount, dir_desc, start);
 
 	while (!(*eof)) {
 		struct ceph_statx stx;
 		struct dirent de;
 		struct Inode *i = NULL;
 
-		rc = fsal_ceph_readdirplus(export->cmount, dir_desc, dir->i,
+		rc = fsal_ceph_readdirplus(cmount, dir_desc, dir->i,
 					   &de, &stx, want, 0, &i,
 					   &op_ctx->creds);
 		if (rc < 0) {
@@ -287,7 +358,7 @@ static fsal_status_t ceph_fsal_readdir(struct fsal_obj_handle *dir_pub,
 				 * gets deref in deconstruct_handle.
 				 */
 				if (i != NULL)
-					ceph_ll_put(export->cmount, i);
+					ceph_ll_put(cmount, i);
 
 				continue;
 			}
@@ -333,7 +404,7 @@ static fsal_status_t ceph_fsal_readdir(struct fsal_obj_handle *dir_pub,
 closedir:
 
 	CEPH_FSAL_TIME_CALL(CEPH_STAT_RELEASEDIR,
-			    rc = ceph_ll_releasedir(export->cmount, dir_desc));
+			    rc = ceph_ll_releasedir(cmount, dir_desc));
 
 	if (rc < 0)
 		fsal_status = ceph2fsal_error(rc);
@@ -381,13 +452,23 @@ ceph_fsal_mkdir(struct fsal_obj_handle *dir_hdl, const char *name,
 	/* The private 'full' directory handle */
 	struct ceph_handle *dir =
 		container_of(dir_hdl, struct ceph_handle, handle);
+	struct ceph_mount *cm, *cmPrt;
+	struct ceph_mount_info *cmount;
+        /* place-holder for userid & key - ceph client pool */
+        char *user_id, *key;
+        uint32_t idx;
+        char hash_str[1024] = { 0 };
+        vinodeno_t vi;
 	/* Stat result */
 	struct ceph_statx stx;
 	mode_t unix_mode;
 	/* Newly created object */
 	struct ceph_handle *obj = NULL;
+	struct ceph_handle *file;
 	struct Inode *i = NULL;
+	struct Inode *idir = NULL;
 	fsal_status_t status;
+	int retval = 0;
 
 	unix_mode = fsal2unix_mode(attrib->mode) &
 		    ~op_ctx->fsal_export->exp_ops.fs_umask(op_ctx->fsal_export);
@@ -418,12 +499,62 @@ ceph_fsal_mkdir(struct fsal_obj_handle *dir_hdl, const char *name,
 		     attrib->mode, unix_mode, (int)op_ctx->creds.caller_uid,
 		     (int)op_ctx->creds.caller_gid);
 
-	rc = fsal_ceph_ll_mkdir(export->cmount, dir->i, name, unix_mode, &i,
+	if (CephFSM.clnts_per_pool > 1 &&
+		CephFSM.multi_mnts_perexp) {
+		ceph_client_pool_lookup(export->fs_name, dir->ceph_clnt_num, &user_id, &key);
+		cmPrt = ceph_fsal_cmount_lookup(export, user_id, key);
+		if (cmPrt == NULL) {
+			return ceph2fsal_error(retval);
+		}
+		cmount = cmPrt->cmount;
+		idir = dir->i;
+
+		sprintf(hash_str, "%u %s\n", (unsigned int)dir->ceph_clnt_num, name);
+		idx = fsal_hash_string_to_bucket(hash_str, CephFSM.clnts_per_pool);
+
+		LogFullDebug(COMPONENT_FSAL,
+			"parent cmoount = %u newdir cmount = %u",
+			dir->ceph_clnt_num, idx);
+
+		printf ("parent cmoount = %u newdir cmount = %u",
+			dir->ceph_clnt_num, idx);
+
+		if (idx != dir->ceph_clnt_num) {
+			ceph_client_pool_lookup(export->fs_name, idx, &user_id, &key);
+			cm = ceph_fsal_cmount_lookup(export, user_id, key);
+			if (cm == NULL) {
+				cm = ceph_fsal_cmount_create(export, user_id, key);
+			}
+
+			vi.ino.val = dir->key.hhdl.chk_ino;
+			vi.snapid.val = dir->key.hhdl.chk_snap;
+
+			retval = ceph_ll_lookup_vino(cm->cmount, vi, &idir);
+			if (retval < 0)
+				return ceph2fsal_error(retval);
+			cmount = cm->cmount;;
+			LogFullDebug(COMPONENT_FSAL,
+				"Got new parent dir inode of obj = %s", name);
+		}
+	} else {
+		cmount = export->cmount;;
+		idir = dir->i;
+	}
+
+	rc = fsal_ceph_ll_mkdir(cmount, idir, name, unix_mode, &i,
 				&stx, !!attrs_out, &op_ctx->creds);
 	if (rc < 0)
 		return ceph2fsal_error(rc);
 
 	construct_handle(&stx, i, export, &obj);
+
+	if (CephFSM.clnts_per_pool > 1 &&
+            CephFSM.multi_mnts_perexp) {
+                file = container_of(&obj->handle, struct ceph_handle, handle);
+                file->ceph_clnt_num = idx;
+		if (idx != dir->ceph_clnt_num && (idir != NULL))
+			ceph_ll_put(cmount, idir);
+        }
 
 	*new_obj = &obj->handle;
 
@@ -760,13 +891,16 @@ static fsal_status_t ceph_fsal_getattrs(struct fsal_obj_handle *handle_pub,
 		container_of(handle_pub, struct ceph_handle, handle);
 	/* Stat buffer */
 	struct ceph_statx stx;
+	/* Ceph mount */
+	struct ceph_mount_info *cmount;
 #ifdef CEPHFS_POSIX_ACL
 	/* Object file type */
 	bool is_dir;
 #endif /* CEPHFS_POSIX_ACL */
 
-	rc = fsal_ceph_ll_getattr(export->cmount, handle->i, &stx,
-				  CEPH_STATX_ATTR_MASK, &op_ctx->creds);
+	cmount = ceph_fsal_get_cmount(export, handle);
+	rc = fsal_ceph_ll_getattr(cmount, handle->i, &stx,
+				CEPH_STATX_ATTR_MASK, &op_ctx->creds);
 	if (rc < 0)
 		goto out_err;
 
@@ -919,6 +1053,8 @@ static fsal_status_t ceph_fsal_unlink(
 {
 	/* Generic status return */
 	int rc = 0;
+	 /* Ceph mount */
+        struct ceph_mount_info *cmount;
 	/* The private 'full' export */
 	struct ceph_export *export =
 		container_of(op_ctx->fsal_export, struct ceph_export, export);
@@ -929,11 +1065,12 @@ static fsal_status_t ceph_fsal_unlink(
 	LogFullDebug(COMPONENT_FSAL, "Unlink %s, I think it's a %s", name,
 		     object_file_type_to_str(obj_pub->type));
 
+	cmount = ceph_fsal_get_cmount(export, dir);
 	if (obj_pub->type != DIRECTORY) {
-		rc = fsal_ceph_ll_unlink(export->cmount, dir->i, name,
+		rc = fsal_ceph_ll_unlink(cmount, dir->i, name,
 					 &op_ctx->creds);
 	} else {
-		rc = fsal_ceph_ll_rmdir(export->cmount, dir->i, name,
+		rc = fsal_ceph_ll_rmdir(cmount, dir->i, name,
 					&op_ctx->creds);
 	}
 
@@ -1002,6 +1139,7 @@ static fsal_status_t ceph_reopen_func(struct fsal_obj_handle *obj_hdl,
 	fsal_status_t status = { ERR_FSAL_NO_ERROR, 0 };
 	int rc;
 	struct ceph_export *export;
+	struct ceph_mount_info *cmount;
 	struct user_cred root_creds = {};
 
 	export = container_of(op_ctx->fsal_export, struct ceph_export, export);
@@ -1014,8 +1152,9 @@ static fsal_status_t ceph_reopen_func(struct fsal_obj_handle *obj_hdl,
 		     "my_fd->fd = %p openflags = %x, posix_flags = %x",
 		     my_fd->fd, openflags, posix_flags);
 
+	cmount = ceph_fsal_get_cmount(export, myself);
 	/* call with root creds */
-	rc = fsal_ceph_ll_open(export->cmount, myself->i, posix_flags, &fd,
+	rc = fsal_ceph_ll_open(cmount, myself->i, posix_flags, &fd,
 			       &root_creds);
 
 	if (rc < 0) {
@@ -1028,7 +1167,7 @@ static fsal_status_t ceph_reopen_func(struct fsal_obj_handle *obj_hdl,
 			LogFullDebug(COMPONENT_FSAL, "close failed with %s",
 				     strerror(-rc));
 			CEPH_FSAL_TIME_CALL(CEPH_STAT_CLOSE,
-					    rc = ceph_ll_close(export->cmount,
+					    rc = ceph_ll_close(cmount,
 							       my_fd->fd));
 
 			if (rc < 0) {
@@ -1208,6 +1347,7 @@ static fsal_status_t ceph_open2_by_handle(struct fsal_obj_handle *obj_hdl,
 	bool truncated = openflags & FSAL_O_TRUNC;
 	struct ceph_export *export =
 		container_of(op_ctx->fsal_export, struct ceph_export, export);
+	struct ceph_mount_info *cmount;
 
 	myself = container_of(obj_hdl, struct ceph_handle, handle);
 
@@ -1300,7 +1440,9 @@ static fsal_status_t ceph_open2_by_handle(struct fsal_obj_handle *obj_hdl,
 
 		/* Refresh the attributes */
 		struct ceph_statx stx;
-		int retval = fsal_ceph_ll_getattr(export->cmount, myself->i,
+
+		cmount = ceph_fsal_get_cmount(export, myself);
+		int retval = fsal_ceph_ll_getattr(cmount, myself->i,
 						  &stx, !!attrs_out,
 						  &op_ctx->creds);
 
@@ -1425,10 +1567,19 @@ ceph_fsal_open2(struct fsal_obj_handle *obj_hdl, struct state_t *state,
 	struct ceph_fd *my_fd = NULL;
 	struct ceph_handle *myself, *hdl = NULL;
 	struct ceph_statx stx;
+	struct ceph_mount *cm, *cmPrt;
+	struct ceph_mount_info *cmount;
+        /* place-holder for userid & key - ceph client pool */
+        char *user_id, *key;
+        uint32_t idx;
+	struct ceph_handle *file;
+        char hash_str[1024] = { 0 };
+        vinodeno_t vi;
 	bool created = false;
 	struct ceph_export *export =
 		container_of(op_ctx->fsal_export, struct ceph_export, export);
 	struct Inode *i = NULL;
+	struct Inode *idir = NULL;
 	Fh *fd;
 
 	LogAttrlist(COMPONENT_FSAL, NIV_FULL_DEBUG, "attrs ", attrib_set,
@@ -1566,7 +1717,50 @@ ceph_fsal_open2(struct fsal_obj_handle *obj_hdl, struct state_t *state,
 		posix_flags |= O_EXCL;
 	}
 
-	retval = fsal_ceph_ll_create(export->cmount, myself->i, name, unix_mode,
+	/*
+	 * For all calls using parent handle we need to use parent cmount.
+	 * If file that is being created falls in same cmount then we can use
+	 * the same parent cmount, otherwise we need to calculate cmount for child.
+	 * and open a copy of parent inode in the child cmount and create file using
+	 * the new parent inode copy.
+	 */
+	if (CephFSM.clnts_per_pool > 1 &&
+		CephFSM.multi_mnts_perexp) {
+		ceph_client_pool_lookup(export->fs_name, myself->ceph_clnt_num,
+					&user_id, &key);
+		cmPrt = ceph_fsal_cmount_lookup(export, user_id, key);
+		if (cmPrt == NULL) {
+			return status;
+		}
+		cmount = cmPrt->cmount;;
+		idir = myself->i;
+
+		sprintf(hash_str, "%u %s\n", (unsigned int)myself->ceph_clnt_num,
+			name);
+		idx = fsal_hash_string_to_bucket(hash_str, CephFSM.clnts_per_pool);
+
+		if (idx != myself->ceph_clnt_num) {
+			ceph_client_pool_lookup(export->fs_name, idx, &user_id, &key);
+			cm = ceph_fsal_cmount_lookup(export, user_id, key);
+			if (cm == NULL) {
+				cm = ceph_fsal_cmount_create(export, user_id, key);
+			}
+
+			vi.ino.val = myself->key.hhdl.chk_ino;
+			vi.snapid.val = myself->key.hhdl.chk_snap;
+
+			retval = ceph_ll_lookup_vino(cm->cmount, vi, &idir);
+			if (retval < 0)
+				return ceph2fsal_error(retval);
+			cmount = cm->cmount;;
+		}
+	} else {
+		cmount = export->cmount;
+		idir = myself->i;
+	}
+
+
+	retval = fsal_ceph_ll_create(cmount, idir, name, unix_mode,
 				     posix_flags, &i, &fd, &stx, !!attrs_out,
 				     &op_ctx->creds);
 
@@ -1587,7 +1781,7 @@ ceph_fsal_open2(struct fsal_obj_handle *obj_hdl, struct state_t *state,
 		 * the condition of not wanting to set attributes.
 		 */
 		posix_flags &= ~O_EXCL;
-		retval = fsal_ceph_ll_create(export->cmount, myself->i, name,
+		retval = fsal_ceph_ll_create(cmount, myself->i, name,
 					     unix_mode, posix_flags, &i, &fd,
 					     &stx, !!attrs_out, &op_ctx->creds);
 		if (retval < 0) {
@@ -1637,6 +1831,12 @@ ceph_fsal_open2(struct fsal_obj_handle *obj_hdl, struct state_t *state,
 	*caller_perm_check = false;
 
 	construct_handle(&stx, i, export, &hdl);
+
+	if (CephFSM.clnts_per_pool > 1 &&
+		CephFSM.multi_mnts_perexp) {
+                file = container_of(&hdl->handle, struct ceph_handle, handle);
+                file->ceph_clnt_num = idx;
+        }
 
 	/* If we didn't have a state above, use the global fd. At this point,
 	 * since we just created the global fd, no one else can have a
@@ -1725,7 +1925,7 @@ fileerr:
 
 	if (created) {
 		/* Remove the file we just created */
-		fsal_ceph_ll_unlink(export->cmount, myself->i, name,
+		fsal_ceph_ll_unlink(cmount, myself->i, name,
 				    &op_ctx->creds);
 	}
 
@@ -2226,6 +2426,7 @@ static void ceph_fsal_read2(struct fsal_obj_handle *obj_hdl, bool bypass,
 		container_of(obj_hdl, struct ceph_handle, handle);
 	struct ceph_export *export =
 		container_of(op_ctx->fsal_export, struct ceph_export, export);
+	struct ceph_mount_info *cmount;
 	uint64_t offset = read_arg->offset;
 #if USE_FSAL_CEPH_FS_NONBLOCKING_IO
 	struct ceph_fsal_cb_info *cbi;
@@ -2251,6 +2452,7 @@ static void ceph_fsal_read2(struct fsal_obj_handle *obj_hdl, bool bypass,
 	}
 #endif
 
+	cmount = ceph_fsal_get_cmount(export, myself);
 	if (read_arg->info != NULL) {
 		/* Currently we don't support READ_PLUS */
 		done_cb(obj_hdl, fsalstat(ERR_FSAL_NOTSUPP, 0), read_arg,
@@ -2322,8 +2524,8 @@ static void ceph_fsal_read2(struct fsal_obj_handle *obj_hdl, bool bypass,
 			     "Calling ceph_ll_async_read for zero-copy read");
 
 		ceph_fsal_stat_start(&cbi->stat_start, &cbi->stat_timing);
-		result = ceph_ll_async_read(export->cmount, my_fd->fd, offset,
-					    len, &cbi->zc_comp);
+		result = ceph_ll_async_read(cmount, my_fd->fd, offset, len,
+					    &cbi->zc_comp);
 
 		if (result < 0) {
 			status = ceph2fsal_error(result);
@@ -2380,7 +2582,7 @@ static void ceph_fsal_read2(struct fsal_obj_handle *obj_hdl, bool bypass,
 
 	ceph_fsal_stat_start(&cbi->stat_start, &cbi->stat_timing);
 	result =
-		ceph_ll_nonblocking_readv_writev(export->cmount, &cbi->io_info);
+		ceph_ll_nonblocking_readv_writev(cmount, &cbi->io_info);
 
 	if (result < 0) {
 		/* An error occurred. */
@@ -2421,8 +2623,8 @@ old_style:
 	for (i = 0; i < read_arg->iov_count; i++) {
 		CEPH_FSAL_TIME_CALL(
 			CEPH_STAT_READ,
-			nb_read = ceph_ll_read(export->cmount, my_fd->fd,
-					       offset, read_arg->iov[i].iov_len,
+			nb_read = ceph_ll_read(cmount, my_fd->fd, offset,
+					       read_arg->iov[i].iov_len,
 					       read_arg->iov[i].iov_base));
 
 		if (nb_read == 0) {
@@ -2617,10 +2819,14 @@ static void ceph_fsal_write2(struct fsal_obj_handle *obj_hdl, bool bypass,
 		container_of(obj_hdl, struct ceph_handle, handle);
 	struct ceph_export *export =
 		container_of(op_ctx->fsal_export, struct ceph_export, export);
+	/** The mount object used to access all Ceph methods */
+	struct ceph_mount_info *cmount;
 	uint64_t offset = write_arg->offset;
 	ssize_t nb_written;
 	struct ceph_fd temp_fd = { FSAL_FD_INIT, NULL };
 	int i, retval = 0;
+
+	cmount = ceph_fsal_get_cmount(export, myself);
 
 #if USE_FSAL_CEPH_FS_NONBLOCKING_IO
 	struct ceph_fsal_cb_info *cbi;
@@ -2783,8 +2989,8 @@ static void ceph_fsal_write2(struct fsal_obj_handle *obj_hdl, bool bypass,
 
 			if (write_arg->fsal_stable)
 				zc_flags |= CEPH_LL_WRITE_FSYNC;
-			result = ceph_ll_async_write(export->cmount, my_fd->fd,
-						     offset, bl, zc_flags,
+			result = ceph_ll_async_write(cmount, my_fd->fd, offset,
+						     bl, zc_flags,
 						     &cbi->zc_comp);
 		}
 
@@ -2839,7 +3045,7 @@ static void ceph_fsal_write2(struct fsal_obj_handle *obj_hdl, bool bypass,
 
 	ceph_fsal_stat_start(&cbi->stat_start, &cbi->stat_timing);
 	result =
-		ceph_ll_nonblocking_readv_writev(export->cmount, &cbi->io_info);
+		ceph_ll_nonblocking_readv_writev(cmount, &cbi->io_info);
 
 	LogFullDebug(COMPONENT_FSAL,
 		     "io_correl submit write returned caller_arg=%p cbi=%p "
@@ -2869,7 +3075,7 @@ old_style:
 	for (i = 0; i < write_arg->iov_count; i++) {
 		CEPH_FSAL_TIME_CALL(CEPH_STAT_WRITE,
 				    nb_written = ceph_ll_write(
-					    export->cmount, my_fd->fd, offset,
+					    cmount, my_fd->fd, offset,
 					    write_arg->iov[i].iov_len,
 					    write_arg->iov[i].iov_base));
 
@@ -2886,8 +3092,8 @@ old_style:
 
 	if (write_arg->fsal_stable) {
 		CEPH_FSAL_TIME_CALL(CEPH_STAT_FSYNC,
-				    retval = ceph_ll_fsync(export->cmount,
-							   my_fd->fd, false));
+				    retval = ceph_ll_fsync(cmount, my_fd->fd,
+							   false));
 
 		if (retval < 0) {
 			status = ceph2fsal_error(retval);
@@ -2953,15 +3159,16 @@ static fsal_status_t ceph_fsal_commit2(struct fsal_obj_handle *obj_hdl,
 		container_of(obj_hdl, struct ceph_handle, handle);
 	struct ceph_export *export =
 		container_of(op_ctx->fsal_export, struct ceph_export, export);
+	struct ceph_mount_info *cmount;
 
 	/*
 	 * If we have the ceph_ll_sync_inode call, then we can avoid opening
 	 * altogether. Since we don't need to check share reservation, this
 	 * totally avoids dealing with the obj_lock or any fsal_fd.
 	 */
+	cmount = ceph_fsal_get_cmount(export, myself);
 	CEPH_FSAL_TIME_CALL(CEPH_STAT_FSYNC,
-			    retval = ceph_ll_sync_inode(export->cmount,
-							myself->i, 0));
+			    retval = ceph_ll_sync_inode(cmount, myself->i, 0));
 
 	GSH_UNIQUE_AUTO_TRACEPOINT(fsal_ceph, ceph_commit, TRACE_DEBUG,
 				   "Write. fileid: {}", obj_hdl->fileid);
@@ -2978,6 +3185,7 @@ static fsal_status_t ceph_fsal_commit2(struct fsal_obj_handle *obj_hdl,
 	struct ceph_fd temp_fd = { FSAL_FD_INIT, NULL };
 	struct fsal_fd *out_fd;
 	struct ceph_fd *my_fd;
+	struct ceph_mount_info *cmount;
 	struct user_cred saved_creds = op_ctx->creds;
 	struct ceph_export *export =
 		container_of(op_ctx->fsal_export, struct ceph_export, export);
@@ -3005,9 +3213,9 @@ static fsal_status_t ceph_fsal_commit2(struct fsal_obj_handle *obj_hdl,
 
 	my_fd = container_of(out_fd, struct ceph_fd, fsal_fd);
 
+	cmount = ceph_fsal_get_cmount(export, myself);
 	CEPH_FSAL_TIME_CALL(CEPH_STAT_FSYNC,
-			    retval = ceph_ll_fsync(export->cmount, my_fd->fd,
-						   false));
+			    retval = ceph_ll_fsync(cmount, my_fd->fd, false));
 
 	if (retval < 0)
 		status = ceph2fsal_error(retval);
@@ -3430,6 +3638,9 @@ static fsal_status_t ceph_fsal_setattr2(struct fsal_obj_handle *obj_hdl,
 	/* Mask of attributes to set */
 	uint32_t mask = 0;
 	bool need_share = false;
+	struct ceph_mount_info *cmount;
+
+	cmount = ceph_fsal_get_cmount(export, myself);
 
 	if (attrib_set->valid_mask & ~CEPH_SETTABLE_ATTRIBUTES) {
 		LogDebug(COMPONENT_FSAL,
@@ -3575,7 +3786,7 @@ static fsal_status_t ceph_fsal_setattr2(struct fsal_obj_handle *obj_hdl,
 	}
 #endif
 
-	rc = fsal_ceph_ll_setattr(export->cmount, myself->i, &stx, mask,
+	rc = fsal_ceph_ll_setattr(cmount, myself->i, &stx, mask,
 				  &op_ctx->creds);
 
 	GSH_AUTO_TRACEPOINT(fsal_ceph, ceph_setattrs, TRACE_DEBUG,
@@ -3596,7 +3807,7 @@ static fsal_status_t ceph_fsal_setattr2(struct fsal_obj_handle *obj_hdl,
 			memset(&creds, 0, sizeof(creds));
 
 		rc = fsal_ceph_ll_setxattr(
-			export->cmount, myself->i, export->sec_label_xattr,
+			cmount, myself->i, export->sec_label_xattr,
 			attrib_set->sec_label.slai_data.slai_data_val,
 			attrib_set->sec_label.slai_data.slai_data_len, 0,
 			&creds);

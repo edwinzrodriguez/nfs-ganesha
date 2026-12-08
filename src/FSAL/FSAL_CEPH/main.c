@@ -367,6 +367,8 @@ static struct config_item ceph_items[] = {
 		       max_ceph_clients),
 	CONF_ITEM_UI32("clients_per_pool", 1, CEPH_MAX_CLIENTS_PER_POOL, 1,
 		       ceph_fsal_module, clnts_per_pool),
+	CONF_ITEM_BOOL("multi_mnts_perexp", true, ceph_fsal_module,
+		       multi_mnts_perexp),
 	CONFIG_EOL
 };
 
@@ -878,7 +880,7 @@ void create_unique_id(struct ceph_mount *cm, char *nodeid, char **uniq_id)
 	LogEvent(COMPONENT_FSAL, "Unique id for ceph_mount : %s", *uniq_id);
 }
 
-static int reclaim_reset(struct ceph_mount *cm)
+int reclaim_reset(struct ceph_mount *cm)
 {
 	int ceph_status;
 	char *nodeid, *uuid;
@@ -989,7 +991,7 @@ fsal_status node_takeover_reclaim(char *nodeid)
 #endif
 
 #ifdef USE_FSAL_CEPH_GET_FS_CID
-static int select_filesystem(struct ceph_mount *cm)
+int select_filesystem(struct ceph_mount *cm)
 {
 	int ceph_status;
 
@@ -1006,7 +1008,7 @@ static int select_filesystem(struct ceph_mount *cm)
 	return 0;
 }
 #else /* USE_FSAL_CEPH_GET_FS_CID */
-static int select_filesystem(struct ceph_mount *cm)
+int select_filesystem(struct ceph_mount *cm)
 {
 	if (cm->fs_name) {
 		LogCrit(COMPONENT_FSAL,
@@ -1146,7 +1148,7 @@ static mode_t umask_cb(void *handle)
 	return umask;
 }
 
-static void register_callbacks(struct ceph_mount *cm)
+void register_callbacks(struct ceph_mount *cm)
 {
 	struct ceph_client_callback_args args = {
 		.handle = cm,
@@ -1218,6 +1220,7 @@ static fsal_status_t create_export(struct fsal_module *module_in,
 	bool stxr = false;
 	char *message, *additional = NULL;
 	char str_val[1024];
+	uint32_t idx;
 	/* place-holder for userid & key - ceph client pool */
 	char *user_id, *key;
 
@@ -1250,7 +1253,6 @@ static fsal_status_t create_export(struct fsal_module *module_in,
 	 * to get the right userid and key */
 	if (export->cmount_path && (strcmp(export->cmount_path, "/") == 0) &&
 	    (CephFSM.clnts_per_pool > 1)) {
-		int idx;
 
 		idx = export->export.export_id % CephFSM.clnts_per_pool;
 		ceph_client_pool_lookup(export->fs_name, idx, &user_id, &key);
@@ -1502,6 +1504,11 @@ has_cmount:
 		 CTX_FULLPATH(op_ctx), stx.stx_ino);
 
 	construct_handle(&stx, i, export, &handle);
+
+	if (CephFSM.clnts_per_pool > 1 &&
+		CephFSM.multi_mnts_perexp) {
+		handle->ceph_clnt_num = idx;
+	}
 
 	export->root = handle;
 	op_ctx->fsal_export = &export->export;
