@@ -1242,18 +1242,26 @@ static fsal_status_t create_export(struct fsal_module *module_in,
 
 	memset(&cm_key, 0, sizeof(cm_key));
 	user_id = key = NULL;
+	idx = 0;
 
 	/* Note - Use ceph client pool for exports with cmount path as "/". If
 	 * cmount path is different then, cephadm has already created related
 	 * userid & key. Lets use that user details for such exports and do not
 	 * use ceph client pool.
+	 *
+	 * Path="/" without an explicit cmount_path also mounts at "/"
+	 * (CTX_FULLPATH), so treat that the same for pool selection. Otherwise
+	 * multi_mnts_perexp open/create looks up pool users that were never
+	 * mounted and can return success with a NULL handle.
 	 */
 
 	/* confirm that cmount path is "/", and then apply ceph client pool
 	 * to get the right userid and key */
-	if (export->cmount_path && (strcmp(export->cmount_path, "/") == 0) &&
-	    (CephFSM.clnts_per_pool > 1)) {
-
+	if ((CephFSM.clnts_per_pool > 1) &&
+	    ((export->cmount_path != NULL &&
+	      strcmp(export->cmount_path, "/") == 0) ||
+	     (export->cmount_path == NULL &&
+	      strcmp(CTX_FULLPATH(op_ctx), "/") == 0))) {
 		idx = export->export.export_id % CephFSM.clnts_per_pool;
 		ceph_client_pool_lookup(export->fs_name, idx, &user_id, &key);
 		LogDebug(COMPONENT_FSAL,
@@ -1505,8 +1513,7 @@ has_cmount:
 
 	construct_handle(&stx, i, export, &handle);
 
-	if (CephFSM.clnts_per_pool > 1 &&
-		CephFSM.multi_mnts_perexp) {
+	if (CephFSM.clnts_per_pool > 1 && CephFSM.multi_mnts_perexp) {
 		handle->ceph_clnt_num = idx;
 	}
 

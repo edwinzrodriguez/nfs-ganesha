@@ -147,10 +147,10 @@ static fsal_status_t ceph_fsal_lookup(struct fsal_obj_handle *dir_pub,
 	struct Inode *i = NULL;
 	struct Inode *ii = NULL;
 	struct ceph_mount_info *cmount;
-	 /* Ceph mount */
-        struct ceph_mount *cm;
+	/* Ceph mount */
+	struct ceph_mount *cm;
 	/* place-holder for userid & key - ceph client pool */
-        char *user_id, *key;
+	char *user_id, *key;
 	uint32_t idx;
 	char hash_str[1024] = { 0 };
 	vinodeno_t vi;
@@ -170,28 +170,38 @@ static fsal_status_t ceph_fsal_lookup(struct fsal_obj_handle *dir_pub,
 	 */
 	cmount = ceph_fsal_get_cmount(export, dir);
 
-	rc = fsal_ceph_ll_lookup(cmount, dir->i, path, &i, &stx,
-				!!attrs_out, &op_ctx->creds);
+	rc = fsal_ceph_ll_lookup(cmount, dir->i, path, &i, &stx, !!attrs_out,
+				 &op_ctx->creds);
 	if (rc < 0) {
 		return ceph2fsal_error(rc);
 	}
 
-	if (CephFSM.clnts_per_pool > 1 &&
-	    CephFSM.multi_mnts_perexp) {
-		sprintf(hash_str, "%u %s\n", (unsigned int)dir->ceph_clnt_num, path);
-		idx = fsal_hash_string_to_bucket(hash_str, CephFSM.clnts_per_pool);
+	if (CephFSM.clnts_per_pool > 1 && CephFSM.multi_mnts_perexp) {
+		sprintf(hash_str, "%u %s\n", (unsigned int)dir->ceph_clnt_num,
+			path);
+		idx = fsal_hash_string_to_bucket(hash_str,
+						 CephFSM.clnts_per_pool);
 
 		LogFullDebug(COMPONENT_FSAL,
-				"parent cmoount = %u newobj cmount = %u",
-				dir->ceph_clnt_num, idx);
+			     "parent cmoount = %u newobj cmount = %u",
+			     dir->ceph_clnt_num, idx);
 
 		printf("parent cmoount = %u newobj cmount = %u",
-			dir->ceph_clnt_num, idx);
+		       dir->ceph_clnt_num, idx);
 		if (idx != dir->ceph_clnt_num) {
-			ceph_client_pool_lookup(export->fs_name, idx, &user_id, &key);
+			ceph_client_pool_lookup(export->fs_name, idx, &user_id,
+						&key);
 			cm = ceph_fsal_cmount_lookup(export, user_id, key);
+			if (cm == NULL)
+				cm = ceph_fsal_cmount_create(export, user_id,
+							     key);
 			if (cm == NULL) {
-				cm = ceph_fsal_cmount_create(export, user_id, key);
+				LogCrit(COMPONENT_FSAL,
+					"Failed to create child cmount for lookup %s (clnt %u)",
+					path, idx);
+				if (i != NULL)
+					ceph_ll_put(cmount, i);
+				return fsalstat(ERR_FSAL_SERVERFAULT, 0);
 			}
 
 			vi.ino.val = stx.stx_ino;
@@ -202,7 +212,7 @@ static fsal_status_t ceph_fsal_lookup(struct fsal_obj_handle *dir_pub,
 				return ceph2fsal_error(rc);
 
 			LogFullDebug(COMPONENT_FSAL,
-				"Got new inode for obj = %s", path);
+				     "Got new inode for obj = %s", path);
 
 			if (i != NULL)
 				ceph_ll_put(cmount, i);
@@ -215,8 +225,7 @@ static fsal_status_t ceph_fsal_lookup(struct fsal_obj_handle *dir_pub,
 	if (attrs_out != NULL)
 		ceph2fsal_attributes(&stx, attrs_out);
 
-	if (CephFSM.clnts_per_pool > 1 &&
-	    CephFSM.multi_mnts_perexp) {
+	if (CephFSM.clnts_per_pool > 1 && CephFSM.multi_mnts_perexp) {
 		file = container_of(&obj->handle, struct ceph_handle, handle);
 		file->ceph_clnt_num = idx;
 	}
@@ -323,8 +332,7 @@ static fsal_status_t ceph_fsal_readdir(struct fsal_obj_handle *dir_pub,
 
 	cmount = ceph_fsal_get_cmount(export, dir);
 
-	rc = fsal_ceph_ll_opendir(cmount, dir->i, &dir_desc,
-					  &op_ctx->creds);
+	rc = fsal_ceph_ll_opendir(cmount, dir->i, &dir_desc, &op_ctx->creds);
 
 	if (rc < 0)
 		return ceph2fsal_error(rc);
@@ -339,9 +347,8 @@ static fsal_status_t ceph_fsal_readdir(struct fsal_obj_handle *dir_pub,
 		struct dirent de;
 		struct Inode *i = NULL;
 
-		rc = fsal_ceph_readdirplus(cmount, dir_desc, dir->i,
-					   &de, &stx, want, 0, &i,
-					   &op_ctx->creds);
+		rc = fsal_ceph_readdirplus(cmount, dir_desc, dir->i, &de, &stx,
+					   want, 0, &i, &op_ctx->creds);
 		if (rc < 0) {
 			fsal_status = ceph2fsal_error(rc);
 			goto closedir;
@@ -454,11 +461,11 @@ ceph_fsal_mkdir(struct fsal_obj_handle *dir_hdl, const char *name,
 		container_of(dir_hdl, struct ceph_handle, handle);
 	struct ceph_mount *cm, *cmPrt;
 	struct ceph_mount_info *cmount;
-        /* place-holder for userid & key - ceph client pool */
-        char *user_id, *key;
-        uint32_t idx;
-        char hash_str[1024] = { 0 };
-        vinodeno_t vi;
+	/* place-holder for userid & key - ceph client pool */
+	char *user_id, *key;
+	uint32_t idx;
+	char hash_str[1024] = { 0 };
+	vinodeno_t vi;
 	/* Stat result */
 	struct ceph_statx stx;
 	mode_t unix_mode;
@@ -499,31 +506,55 @@ ceph_fsal_mkdir(struct fsal_obj_handle *dir_hdl, const char *name,
 		     attrib->mode, unix_mode, (int)op_ctx->creds.caller_uid,
 		     (int)op_ctx->creds.caller_gid);
 
-	if (CephFSM.clnts_per_pool > 1 &&
-		CephFSM.multi_mnts_perexp) {
-		ceph_client_pool_lookup(export->fs_name, dir->ceph_clnt_num, &user_id, &key);
+	if (CephFSM.clnts_per_pool > 1 && CephFSM.multi_mnts_perexp) {
+		if (!ceph_client_pool_lookup(export->fs_name,
+					     dir->ceph_clnt_num, &user_id,
+					     &key) ||
+		    user_id == NULL || key == NULL) {
+			LogCrit(COMPONENT_FSAL,
+				"No CEPH_USERS credentials for mkdir parent %s (clnt %u)",
+				name, dir->ceph_clnt_num);
+			return fsalstat(ERR_FSAL_SERVERFAULT, 0);
+		}
 		cmPrt = ceph_fsal_cmount_lookup(export, user_id, key);
+		if (cmPrt == NULL)
+			cmPrt = ceph_fsal_cmount_create(export, user_id, key);
 		if (cmPrt == NULL) {
-			return ceph2fsal_error(retval);
+			LogCrit(COMPONENT_FSAL,
+				"Failed to resolve parent cmount for mkdir %s (clnt %u)",
+				name, dir->ceph_clnt_num);
+			return fsalstat(ERR_FSAL_SERVERFAULT, 0);
 		}
 		cmount = cmPrt->cmount;
 		idir = dir->i;
 
-		sprintf(hash_str, "%u %s\n", (unsigned int)dir->ceph_clnt_num, name);
-		idx = fsal_hash_string_to_bucket(hash_str, CephFSM.clnts_per_pool);
+		sprintf(hash_str, "%u %s\n", (unsigned int)dir->ceph_clnt_num,
+			name);
+		idx = fsal_hash_string_to_bucket(hash_str,
+						 CephFSM.clnts_per_pool);
 
 		LogFullDebug(COMPONENT_FSAL,
-			"parent cmoount = %u newdir cmount = %u",
-			dir->ceph_clnt_num, idx);
-
-		printf ("parent cmoount = %u newdir cmount = %u",
-			dir->ceph_clnt_num, idx);
+			     "parent cmoount = %u newdir cmount = %u",
+			     dir->ceph_clnt_num, idx);
 
 		if (idx != dir->ceph_clnt_num) {
-			ceph_client_pool_lookup(export->fs_name, idx, &user_id, &key);
+			if (!ceph_client_pool_lookup(export->fs_name, idx,
+						     &user_id, &key) ||
+			    user_id == NULL || key == NULL) {
+				LogCrit(COMPONENT_FSAL,
+					"No CEPH_USERS credentials for mkdir %s (clnt %u)",
+					name, idx);
+				return fsalstat(ERR_FSAL_SERVERFAULT, 0);
+			}
 			cm = ceph_fsal_cmount_lookup(export, user_id, key);
+			if (cm == NULL)
+				cm = ceph_fsal_cmount_create(export, user_id,
+							     key);
 			if (cm == NULL) {
-				cm = ceph_fsal_cmount_create(export, user_id, key);
+				LogCrit(COMPONENT_FSAL,
+					"Failed to create child cmount for mkdir %s (clnt %u)",
+					name, idx);
+				return fsalstat(ERR_FSAL_SERVERFAULT, 0);
 			}
 
 			vi.ino.val = dir->key.hhdl.chk_ino;
@@ -532,29 +563,29 @@ ceph_fsal_mkdir(struct fsal_obj_handle *dir_hdl, const char *name,
 			retval = ceph_ll_lookup_vino(cm->cmount, vi, &idir);
 			if (retval < 0)
 				return ceph2fsal_error(retval);
-			cmount = cm->cmount;;
+			cmount = cm->cmount;
 			LogFullDebug(COMPONENT_FSAL,
-				"Got new parent dir inode of obj = %s", name);
+				     "Got new parent dir inode of obj = %s",
+				     name);
 		}
 	} else {
-		cmount = export->cmount;;
+		cmount = export->cmount;
 		idir = dir->i;
 	}
 
-	rc = fsal_ceph_ll_mkdir(cmount, idir, name, unix_mode, &i,
-				&stx, !!attrs_out, &op_ctx->creds);
+	rc = fsal_ceph_ll_mkdir(cmount, idir, name, unix_mode, &i, &stx,
+				!!attrs_out, &op_ctx->creds);
 	if (rc < 0)
 		return ceph2fsal_error(rc);
 
 	construct_handle(&stx, i, export, &obj);
 
-	if (CephFSM.clnts_per_pool > 1 &&
-            CephFSM.multi_mnts_perexp) {
-                file = container_of(&obj->handle, struct ceph_handle, handle);
-                file->ceph_clnt_num = idx;
+	if (CephFSM.clnts_per_pool > 1 && CephFSM.multi_mnts_perexp) {
+		file = container_of(&obj->handle, struct ceph_handle, handle);
+		file->ceph_clnt_num = idx;
 		if (idx != dir->ceph_clnt_num && (idir != NULL))
 			ceph_ll_put(cmount, idir);
-        }
+	}
 
 	*new_obj = &obj->handle;
 
@@ -899,8 +930,8 @@ static fsal_status_t ceph_fsal_getattrs(struct fsal_obj_handle *handle_pub,
 #endif /* CEPHFS_POSIX_ACL */
 
 	cmount = ceph_fsal_get_cmount(export, handle);
-	rc = fsal_ceph_ll_getattr(cmount, handle->i, &stx,
-				CEPH_STATX_ATTR_MASK, &op_ctx->creds);
+	rc = fsal_ceph_ll_getattr(cmount, handle->i, &stx, CEPH_STATX_ATTR_MASK,
+				  &op_ctx->creds);
 	if (rc < 0)
 		goto out_err;
 
@@ -1053,8 +1084,8 @@ static fsal_status_t ceph_fsal_unlink(
 {
 	/* Generic status return */
 	int rc = 0;
-	 /* Ceph mount */
-        struct ceph_mount_info *cmount;
+	/* Ceph mount */
+	struct ceph_mount_info *cmount;
 	/* The private 'full' export */
 	struct ceph_export *export =
 		container_of(op_ctx->fsal_export, struct ceph_export, export);
@@ -1067,11 +1098,9 @@ static fsal_status_t ceph_fsal_unlink(
 
 	cmount = ceph_fsal_get_cmount(export, dir);
 	if (obj_pub->type != DIRECTORY) {
-		rc = fsal_ceph_ll_unlink(cmount, dir->i, name,
-					 &op_ctx->creds);
+		rc = fsal_ceph_ll_unlink(cmount, dir->i, name, &op_ctx->creds);
 	} else {
-		rc = fsal_ceph_ll_rmdir(cmount, dir->i, name,
-					&op_ctx->creds);
+		rc = fsal_ceph_ll_rmdir(cmount, dir->i, name, &op_ctx->creds);
 	}
 
 	if (rc < 0) {
@@ -1442,9 +1471,8 @@ static fsal_status_t ceph_open2_by_handle(struct fsal_obj_handle *obj_hdl,
 		struct ceph_statx stx;
 
 		cmount = ceph_fsal_get_cmount(export, myself);
-		int retval = fsal_ceph_ll_getattr(cmount, myself->i,
-						  &stx, !!attrs_out,
-						  &op_ctx->creds);
+		int retval = fsal_ceph_ll_getattr(cmount, myself->i, &stx,
+						  !!attrs_out, &op_ctx->creds);
 
 		if (retval == 0) {
 			LogFullDebug(COMPONENT_FSAL, "New size = %" PRIx64,
@@ -1569,12 +1597,12 @@ ceph_fsal_open2(struct fsal_obj_handle *obj_hdl, struct state_t *state,
 	struct ceph_statx stx;
 	struct ceph_mount *cm, *cmPrt;
 	struct ceph_mount_info *cmount;
-        /* place-holder for userid & key - ceph client pool */
-        char *user_id, *key;
-        uint32_t idx;
+	/* place-holder for userid & key - ceph client pool */
+	char *user_id, *key;
+	uint32_t idx;
 	struct ceph_handle *file;
-        char hash_str[1024] = { 0 };
-        vinodeno_t vi;
+	char hash_str[1024] = { 0 };
+	vinodeno_t vi;
 	bool created = false;
 	struct ceph_export *export =
 		container_of(op_ctx->fsal_export, struct ceph_export, export);
@@ -1724,26 +1752,51 @@ ceph_fsal_open2(struct fsal_obj_handle *obj_hdl, struct state_t *state,
 	 * and open a copy of parent inode in the child cmount and create file using
 	 * the new parent inode copy.
 	 */
-	if (CephFSM.clnts_per_pool > 1 &&
-		CephFSM.multi_mnts_perexp) {
-		ceph_client_pool_lookup(export->fs_name, myself->ceph_clnt_num,
-					&user_id, &key);
-		cmPrt = ceph_fsal_cmount_lookup(export, user_id, key);
-		if (cmPrt == NULL) {
-			return status;
+	if (CephFSM.clnts_per_pool > 1 && CephFSM.multi_mnts_perexp) {
+		if (!ceph_client_pool_lookup(export->fs_name,
+					     myself->ceph_clnt_num, &user_id,
+					     &key) ||
+		    user_id == NULL || key == NULL) {
+			LogCrit(COMPONENT_FSAL,
+				"No CEPH_USERS credentials for open2 parent %s (clnt %u)",
+				name, myself->ceph_clnt_num);
+			return fsalstat(ERR_FSAL_SERVERFAULT, 0);
 		}
-		cmount = cmPrt->cmount;;
+		cmPrt = ceph_fsal_cmount_lookup(export, user_id, key);
+		if (cmPrt == NULL)
+			cmPrt = ceph_fsal_cmount_create(export, user_id, key);
+		if (cmPrt == NULL) {
+			LogCrit(COMPONENT_FSAL,
+				"Failed to resolve parent cmount for open2 %s (clnt %u)",
+				name, myself->ceph_clnt_num);
+			return fsalstat(ERR_FSAL_SERVERFAULT, 0);
+		}
+		cmount = cmPrt->cmount;
 		idir = myself->i;
 
-		sprintf(hash_str, "%u %s\n", (unsigned int)myself->ceph_clnt_num,
-			name);
-		idx = fsal_hash_string_to_bucket(hash_str, CephFSM.clnts_per_pool);
+		sprintf(hash_str, "%u %s\n",
+			(unsigned int)myself->ceph_clnt_num, name);
+		idx = fsal_hash_string_to_bucket(hash_str,
+						 CephFSM.clnts_per_pool);
 
 		if (idx != myself->ceph_clnt_num) {
-			ceph_client_pool_lookup(export->fs_name, idx, &user_id, &key);
+			if (!ceph_client_pool_lookup(export->fs_name, idx,
+						     &user_id, &key) ||
+			    user_id == NULL || key == NULL) {
+				LogCrit(COMPONENT_FSAL,
+					"No CEPH_USERS credentials for open2 %s (clnt %u)",
+					name, idx);
+				return fsalstat(ERR_FSAL_SERVERFAULT, 0);
+			}
 			cm = ceph_fsal_cmount_lookup(export, user_id, key);
+			if (cm == NULL)
+				cm = ceph_fsal_cmount_create(export, user_id,
+							     key);
 			if (cm == NULL) {
-				cm = ceph_fsal_cmount_create(export, user_id, key);
+				LogCrit(COMPONENT_FSAL,
+					"Failed to create child cmount for open2 %s (clnt %u)",
+					name, idx);
+				return fsalstat(ERR_FSAL_SERVERFAULT, 0);
 			}
 
 			vi.ino.val = myself->key.hhdl.chk_ino;
@@ -1752,16 +1805,15 @@ ceph_fsal_open2(struct fsal_obj_handle *obj_hdl, struct state_t *state,
 			retval = ceph_ll_lookup_vino(cm->cmount, vi, &idir);
 			if (retval < 0)
 				return ceph2fsal_error(retval);
-			cmount = cm->cmount;;
+			cmount = cm->cmount;
 		}
 	} else {
 		cmount = export->cmount;
 		idir = myself->i;
 	}
 
-
-	retval = fsal_ceph_ll_create(cmount, idir, name, unix_mode,
-				     posix_flags, &i, &fd, &stx, !!attrs_out,
+	retval = fsal_ceph_ll_create(cmount, idir, name, unix_mode, posix_flags,
+				     &i, &fd, &stx, !!attrs_out,
 				     &op_ctx->creds);
 
 	if (retval < 0) {
@@ -1781,9 +1833,9 @@ ceph_fsal_open2(struct fsal_obj_handle *obj_hdl, struct state_t *state,
 		 * the condition of not wanting to set attributes.
 		 */
 		posix_flags &= ~O_EXCL;
-		retval = fsal_ceph_ll_create(cmount, myself->i, name,
-					     unix_mode, posix_flags, &i, &fd,
-					     &stx, !!attrs_out, &op_ctx->creds);
+		retval = fsal_ceph_ll_create(cmount, idir, name, unix_mode,
+					     posix_flags, &i, &fd, &stx,
+					     !!attrs_out, &op_ctx->creds);
 		if (retval < 0) {
 			LogFullDebug(COMPONENT_FSAL,
 				     "Non-exclusive Create %s failed with %s",
@@ -1832,11 +1884,10 @@ ceph_fsal_open2(struct fsal_obj_handle *obj_hdl, struct state_t *state,
 
 	construct_handle(&stx, i, export, &hdl);
 
-	if (CephFSM.clnts_per_pool > 1 &&
-		CephFSM.multi_mnts_perexp) {
-                file = container_of(&hdl->handle, struct ceph_handle, handle);
-                file->ceph_clnt_num = idx;
-        }
+	if (CephFSM.clnts_per_pool > 1 && CephFSM.multi_mnts_perexp) {
+		file = container_of(&hdl->handle, struct ceph_handle, handle);
+		file->ceph_clnt_num = idx;
+	}
 
 	/* If we didn't have a state above, use the global fd. At this point,
 	 * since we just created the global fd, no one else can have a
@@ -1925,8 +1976,7 @@ fileerr:
 
 	if (created) {
 		/* Remove the file we just created */
-		fsal_ceph_ll_unlink(cmount, myself->i, name,
-				    &op_ctx->creds);
+		fsal_ceph_ll_unlink(cmount, myself->i, name, &op_ctx->creds);
 	}
 
 	return status;
@@ -2581,8 +2631,7 @@ static void ceph_fsal_read2(struct fsal_obj_handle *obj_hdl, bool bypass,
 		     "Calling ceph_ll_nonblocking_readv_writev for read");
 
 	ceph_fsal_stat_start(&cbi->stat_start, &cbi->stat_timing);
-	result =
-		ceph_ll_nonblocking_readv_writev(cmount, &cbi->io_info);
+	result = ceph_ll_nonblocking_readv_writev(cmount, &cbi->io_info);
 
 	if (result < 0) {
 		/* An error occurred. */
@@ -3044,8 +3093,7 @@ static void ceph_fsal_write2(struct fsal_obj_handle *obj_hdl, bool bypass,
 		     "Calling ceph_ll_nonblocking_readv_writev for write");
 
 	ceph_fsal_stat_start(&cbi->stat_start, &cbi->stat_timing);
-	result =
-		ceph_ll_nonblocking_readv_writev(cmount, &cbi->io_info);
+	result = ceph_ll_nonblocking_readv_writev(cmount, &cbi->io_info);
 
 	LogFullDebug(COMPONENT_FSAL,
 		     "io_correl submit write returned caller_arg=%p cbi=%p "
@@ -3073,11 +3121,11 @@ static void ceph_fsal_write2(struct fsal_obj_handle *obj_hdl, bool bypass,
 old_style:
 #endif
 	for (i = 0; i < write_arg->iov_count; i++) {
-		CEPH_FSAL_TIME_CALL(CEPH_STAT_WRITE,
-				    nb_written = ceph_ll_write(
-					    cmount, my_fd->fd, offset,
-					    write_arg->iov[i].iov_len,
-					    write_arg->iov[i].iov_base));
+		CEPH_FSAL_TIME_CALL(
+			CEPH_STAT_WRITE,
+			nb_written = ceph_ll_write(cmount, my_fd->fd, offset,
+						   write_arg->iov[i].iov_len,
+						   write_arg->iov[i].iov_base));
 
 		if (nb_written == 0) {
 			break;
