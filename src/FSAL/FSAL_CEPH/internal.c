@@ -58,11 +58,12 @@
 #define ceph_ll_is_encrypted(a, b, c) (&*c != &*c)
 #endif
 
-struct ceph_mount *ceph_fsal_cmount_create(struct ceph_export *export, char *user_id, char *key)
+struct ceph_mount *ceph_fsal_cmount_create(struct ceph_export *export,
+					   char *user_id, char *key)
 {
-	 /* Ceph mount */
-        struct ceph_mount *cm;
-	char oc_buf[1024] = {0};
+	/* Ceph mount */
+	struct ceph_mount *cm;
+	char oc_buf[1024] = { 0 };
 	/* Return code from Ceph calls */
 	int ceph_status;
 	char *message, *additional = NULL;
@@ -154,9 +155,9 @@ struct ceph_mount *ceph_fsal_cmount_create(struct ceph_export *export, char *use
 	 *  export cmount.
 	 */
 
-	memset(&oc_buf, '0', sizeof(oc_buf));
-	ceph_status = ceph_conf_get(export->cmount, "client_oc",
-					oc_buf, sizeof(oc_buf));
+	memset(oc_buf, 0, sizeof(oc_buf));
+	ceph_status = ceph_conf_get(export->cmount, "client_oc", oc_buf,
+				    sizeof(oc_buf));
 	if (ceph_status) {
 		message = "Get Ceph client_oc";
 		additional = oc_buf;
@@ -171,10 +172,9 @@ struct ceph_mount *ceph_fsal_cmount_create(struct ceph_export *export, char *use
 	}
 
 	if (!strcmp(oc_buf, "true")) {
-
-		memset(&oc_buf, '0', sizeof(oc_buf));
+		memset(oc_buf, 0, sizeof(oc_buf));
 		ceph_status = ceph_conf_get(export->cmount, "client_oc_size",
-						oc_buf, sizeof(oc_buf));
+					    oc_buf, sizeof(oc_buf));
 		if (ceph_status) {
 			message = "Get Ceph client_oc_size";
 			additional = oc_buf;
@@ -189,16 +189,17 @@ struct ceph_mount *ceph_fsal_cmount_create(struct ceph_export *export, char *use
 			goto ceph_error;
 		}
 
-		memset(&oc_buf, '0', sizeof(oc_buf));
-		ceph_status = ceph_conf_get(export->cmount, "client_oc_max_dirty",
-					oc_buf, sizeof(oc_buf));
+		memset(oc_buf, 0, sizeof(oc_buf));
+		ceph_status = ceph_conf_get(export->cmount,
+					    "client_oc_max_dirty", oc_buf,
+					    sizeof(oc_buf));
 		if (ceph_status) {
-			message = "Get Ceph client_oc_size";
+			message = "Get Ceph client_oc_max_dirty";
 			additional = oc_buf;
 			goto ceph_error;
 		}
 		ceph_status = ceph_conf_set(cm->cmount, "client_oc_max_dirty",
-						oc_buf);
+					    oc_buf);
 		if (ceph_status) {
 			message = "Set Ceph client_oc_max_dirty";
 			additional = oc_buf;
@@ -237,7 +238,7 @@ struct ceph_mount *ceph_fsal_cmount_create(struct ceph_export *export, char *use
 		goto ceph_error;
 	}
 
-	 glist_add_tail(&cm->cm_exports, &export->cm_list);
+	glist_add_tail(&cm->cm_exports, &export->cm_list);
 
 #ifdef USE_FSAL_CEPH_GET_FS_CID
 	/* Fetch fscid for use in filehandles */
@@ -255,39 +256,39 @@ struct ceph_mount *ceph_fsal_cmount_create(struct ceph_export *export, char *use
 
 	return cm;
 ceph_error:
-	 LogCrit(COMPONENT_FSAL, "%s %s%s failed with (%d) %s", message,
-                additional != NULL ? "for " : "",
-                additional != NULL ? additional : "",
-                -ceph_status, strerror(-ceph_status));
+	LogCrit(COMPONENT_FSAL, "%s %s%s failed with (%d) %s", message,
+		additional != NULL ? "for " : "",
+		additional != NULL ? additional : "", -ceph_status,
+		strerror(-ceph_status));
 
-	printf("\n\nerror in cm create%s\n\n", message);
 	return NULL;
 }
 
-struct ceph_mount *ceph_fsal_cmount_lookup(struct ceph_export *export, char *user_id, char *key)
+struct ceph_mount *ceph_fsal_cmount_lookup(struct ceph_export *export,
+					   char *user_id, char *key)
 {
-        /* Ceph mount key */
-        struct ceph_mount cm_key;
-        /* Ceph mount */
-        struct ceph_mount *cm;
+	/* Ceph mount key */
+	struct ceph_mount cm_key;
+	/* Ceph mount */
+	struct ceph_mount *cm;
 
-        if (!user_id || !key) {
-                printf("%s\n", "No user name or key");
-                return NULL;
-        }
-        memset(&cm_key, 0, sizeof(cm_key));
-        cm_key.cm_fs_name = export->fs_name;
-        cm_key.cm_user_id = user_id;
-        cm_key.cm_secret_key = key;
+	if (!user_id || !key) {
+		LogCrit(COMPONENT_FSAL, "No user name or key");
+		return NULL;
+	}
+	memset(&cm_key, 0, sizeof(cm_key));
+	cm_key.cm_fs_name = export->fs_name;
+	cm_key.cm_user_id = user_id;
+	cm_key.cm_secret_key = key;
 
-        if (export->cmount_path != NULL)
-                cm_key.cm_mount_path = export->cmount_path;
-        else
-                cm_key.cm_mount_path = CTX_FULLPATH(op_ctx);
+	if (export->cmount_path != NULL)
+		cm_key.cm_mount_path = export->cmount_path;
+	else
+		cm_key.cm_mount_path = CTX_FULLPATH(op_ctx);
 
-        cm = ceph_mount_lookup(&cm_key.cm_avl_mount);
+	cm = ceph_mount_lookup(&cm_key.cm_avl_mount);
 
-        return cm;
+	return cm;
 }
 
 /*
@@ -296,16 +297,16 @@ struct ceph_mount *ceph_fsal_cmount_lookup(struct ceph_export *export, char *use
  */
 static inline unsigned int fsal_hash_string_fnv1a(const char *str)
 {
-        unsigned int hash = FNV_OFFSET32;
-        const unsigned char *p = (const unsigned char *)str;
+	unsigned int hash = FNV_OFFSET32;
+	const unsigned char *p = (const unsigned char *)str;
 
-        while (*p) {
-                hash ^= (unsigned int)(*p);
-                hash *= FNV_PRIME32;
-                p++;
-        }
+	while (*p) {
+		hash ^= (unsigned int)(*p);
+		hash *= FNV_PRIME32;
+		p++;
+	}
 
-        return hash;
+	return hash;
 }
 
 /**
@@ -318,18 +319,17 @@ static inline unsigned int fsal_hash_string_fnv1a(const char *str)
  */
 unsigned int fsal_hash_string_to_bucket(const char *str, int n)
 {
-        return fsal_hash_string_fnv1a(str) % n;
+	return fsal_hash_string_fnv1a(str) % n;
 }
 
 struct ceph_mount_info *ceph_fsal_get_cmount(struct ceph_export *export,
-						struct ceph_handle *myself)
+					     struct ceph_handle *myself)
 {
 	/* place-holder for userid & key - ceph client pool */
 	char *user_id, *key;
 	struct ceph_mount *cm;
 
-	if (CephFSM.clnts_per_pool > 1 &&
-		CephFSM.multi_mnts_perexp) {
+	if (CephFSM.clnts_per_pool > 1 && CephFSM.multi_mnts_perexp) {
 		ceph_client_pool_lookup(export->fs_name, myself->ceph_clnt_num,
 					&user_id, &key);
 		cm = ceph_fsal_cmount_lookup(export, user_id, key);
@@ -534,8 +534,8 @@ int ceph_get_posix_acl(struct ceph_export *export,
 	LogFullDebug(COMPONENT_FSAL, "get POSIX ACL");
 
 	/* Get extended attribute size */
-	size = fsal_ceph_ll_getxattr(cmount, objhandle->i, name, NULL,
-				     0, &op_ctx->creds);
+	size = fsal_ceph_ll_getxattr(cmount, objhandle->i, name, NULL, 0,
+				     &op_ctx->creds);
 	if (size <= 0) {
 		LogFullDebug(COMPONENT_FSAL, "getxattr returned %d", size);
 		return 0;
@@ -544,8 +544,8 @@ int ceph_get_posix_acl(struct ceph_export *export,
 	value = gsh_malloc(size, MEM_COMP_FSAL);
 
 	/* Read extended attribute's value */
-	rc = fsal_ceph_ll_getxattr(cmount, objhandle->i, name, value,
-				   size, &op_ctx->creds);
+	rc = fsal_ceph_ll_getxattr(cmount, objhandle->i, name, value, size,
+				   &op_ctx->creds);
 	if (rc < 0) {
 		LogMajor(COMPONENT_FSAL, "getxattr returned %d", rc);
 		if (rc == -ENODATA) {
@@ -689,8 +689,8 @@ fsal_status_t ceph_set_acl(struct ceph_export *export,
 		}
 	}
 
-	rc = fsal_ceph_ll_setxattr(cmount, objhandle->i, name, value,
-				   size, 0, &op_ctx->creds);
+	rc = fsal_ceph_ll_setxattr(cmount, objhandle->i, name, value, size, 0,
+				   &op_ctx->creds);
 	if (rc < 0) {
 		status = ceph2fsal_error(rc);
 	}

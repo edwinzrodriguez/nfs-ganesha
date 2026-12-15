@@ -179,14 +179,20 @@ static fsal_status_t ceph_fsal_lookup(struct fsal_obj_handle *dir_pub,
 						 CephFSM.clnts_per_pool);
 
 		LogFullDebug(COMPONENT_FSAL,
-			     "parent cmoount = %u newobj cmount = %u",
+			     "parent cmount = %u newobj cmount = %u",
 			     dir->ceph_clnt_num, idx);
 
-		printf("parent cmoount = %u newobj cmount = %u",
-		       dir->ceph_clnt_num, idx);
 		if (idx != dir->ceph_clnt_num) {
-			ceph_client_pool_lookup(export->fs_name, idx, &user_id,
-						&key);
+			if (!ceph_client_pool_lookup(export->fs_name, idx,
+						     &user_id, &key) ||
+			    user_id == NULL || key == NULL) {
+				LogCrit(COMPONENT_FSAL,
+					"No CEPH_USERS credentials for lookup %s (clnt %u)",
+					path, idx);
+				if (i != NULL)
+					ceph_ll_put(cmount, i);
+				return fsalstat(ERR_FSAL_SERVERFAULT, 0);
+			}
 			cm = ceph_fsal_cmount_lookup(export, user_id, key);
 			if (cm == NULL)
 				cm = ceph_fsal_cmount_create(export, user_id,
@@ -204,8 +210,11 @@ static fsal_status_t ceph_fsal_lookup(struct fsal_obj_handle *dir_pub,
 			vi.snapid.val = stx.stx_dev;
 
 			rc = ceph_ll_lookup_vino(cm->cmount, vi, &ii);
-			if (rc)
+			if (rc) {
+				if (i != NULL)
+					ceph_ll_put(cmount, i);
 				return ceph2fsal_error(rc);
+			}
 
 			LogFullDebug(COMPONENT_FSAL,
 				     "Got new inode for obj = %s", path);
@@ -530,7 +539,7 @@ ceph_fsal_mkdir(struct fsal_obj_handle *dir_hdl, const char *name,
 						 CephFSM.clnts_per_pool);
 
 		LogFullDebug(COMPONENT_FSAL,
-			     "parent cmoount = %u newdir cmount = %u",
+			     "parent cmount = %u newdir cmount = %u",
 			     dir->ceph_clnt_num, idx);
 
 		if (idx != dir->ceph_clnt_num) {
@@ -2945,10 +2954,11 @@ static void ceph_fsal_write2(struct fsal_obj_handle *obj_hdl, bool bypass,
 		 * ceph_ll_async_write consumes bl on entry (even if submit
 		 * returns an error). Do not put after this call.
 		 */
-		result = ceph_ll_async_write(
-			cmount, my_fd->fd, offset, bl,
-			write_arg->fsal_stable ? CEPH_LL_WRITE_FSYNC : 0,
-			&cbi->zc_comp);
+		result = ceph_ll_async_write(cmount, my_fd->fd, offset, bl,
+					     write_arg->fsal_stable
+						     ? CEPH_LL_WRITE_FSYNC
+						     : 0,
+					     &cbi->zc_comp);
 
 		if (result < 0) {
 			status = ceph2fsal_error(result);
